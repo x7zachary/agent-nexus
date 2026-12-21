@@ -1,0 +1,927 @@
+﻿$ErrorActionPreference = 'SilentlyContinue'
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+$script:uiaLoaded = $false
+try {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $script:uiaLoaded = $true
+} catch {
+    $script:uiaLoaded = $false
+}
+
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public class NexusWinInfo {
+    public IntPtr Handle;
+    public uint Pid;
+    public string Title;
+}
+
+public class NexusProcEntry {
+    public uint Pid;
+    public uint ParentPid;
+    public string ExeName;
+}
+
+public static class NexusWin32 {
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct PROCESSENTRY32W {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    public static extern int GetWindowTextLength(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowLong(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    public static extern uint SetWindowLong(IntPtr hWnd, int nIndex, uint dwNewLong);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr CreateWindowEx(
+        uint dwExStyle, string lpClassName, string lpWindowName, uint dwStyle,
+        int x, int y, int nWidth, int nHeight,
+        IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool DestroyWindow(IntPtr hWnd);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+    [DllImport("user32.dll")]
+    public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+    private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+    private const int GWL_STYLE = -16;
+    private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    private const int DWMWCP_ROUND = 2;
+    private const uint WS_POPUP = 0x80000000u;
+    private const uint WS_OVERLAPPED_CHROME_MASK = 0x00CF0000u;
+    private const uint TH32CS_SNAPPROCESS = 0x00000002;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_FRAMECHANGED = 0x0020;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+
+    public static int ApplyDwmRoundCorners(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return -1;
+        int pref = DWMWCP_ROUND;
+        try {
+            return DwmSetWindowAttribute(hWnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, 4);
+        } catch {
+            return -1;
+        }
+    }
+
+    public static uint MakePopupFrameless(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return 0u;
+        uint cur = GetWindowLong(hWnd, GWL_STYLE);
+        uint next = (cur & ~WS_OVERLAPPED_CHROME_MASK) | WS_POPUP;
+        if (next != cur) {
+            SetWindowLong(hWnd, GWL_STYLE, next);
+            SetWindowPos(
+                hWnd,
+                IntPtr.Zero,
+                0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+            );
+        }
+        ApplyDwmRoundCorners(hWnd);
+        return GetWindowLong(hWnd, GWL_STYLE);
+    }
+
+    public static uint SelfTestPopupStyle(out int dwmHr) {
+        dwmHr = -1;
+        IntPtr dummy = CreateWindowEx(0u, "STATIC", "", 0x00CF0000u, 0, 0, 100, 40, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        if (dummy == IntPtr.Zero) return 0u;
+        try {
+            uint st = MakePopupFrameless(dummy);
+            dwmHr = ApplyDwmRoundCorners(dummy);
+            return st;
+        } finally {
+            DestroyWindow(dummy);
+        }
+    }
+
+    public static Dictionary<uint, NexusProcEntry> SnapshotProcesses() {
+        var map = new Dictionary<uint, NexusProcEntry>();
+        IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == IntPtr.Zero || snap == INVALID_HANDLE_VALUE) {
+            return map;
+        }
+        try {
+            var entry = new PROCESSENTRY32W();
+            entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            if (Process32FirstW(snap, ref entry)) {
+                do {
+                    string name = (entry.szExeFile ?? "").ToLowerInvariant();
+                    if (name.EndsWith(".exe")) {
+                        name = name.Substring(0, name.Length - 4);
+                    }
+                    map[entry.th32ProcessID] = new NexusProcEntry {
+                        Pid = entry.th32ProcessID,
+                        ParentPid = entry.th32ParentProcessID,
+                        ExeName = name
+                    };
+                } while (Process32NextW(snap, ref entry));
+            }
+        } finally {
+            CloseHandle(snap);
+        }
+        return map;
+    }
+
+    public static HashSet<uint> GetAncestorsFromMap(Dictionary<uint, NexusProcEntry> map, uint startPid) {
+        var set = new HashSet<uint>();
+        uint cur = startPid;
+        for (int i = 0; i < 12 && cur > 0; i++) {
+            if (!set.Add(cur)) break;
+            NexusProcEntry item;
+            if (!map.TryGetValue(cur, out item) || item.ParentPid == 0 || item.ParentPid == cur) {
+                break;
+            }
+            cur = item.ParentPid;
+        }
+        return set;
+    }
+
+    public static HashSet<uint> FindAncestorsOfMatchingExe(Dictionary<uint, NexusProcEntry> map, string targetExe) {
+        var hosts = new HashSet<uint>();
+        string needle = (targetExe ?? "").ToLowerInvariant();
+        if (string.IsNullOrEmpty(needle)) return hosts;
+        foreach (var kv in map) {
+            if (kv.Value.ExeName == needle) {
+                foreach (uint anc in GetAncestorsFromMap(map, kv.Key)) {
+                    hosts.Add(anc);
+                }
+            }
+        }
+        return hosts;
+    }
+
+    public static List<NexusWinInfo> ListVisibleWindows() {
+        var list = new List<NexusWinInfo>();
+        EnumWindows((hWnd, lParam) => {
+            if (!IsWindowVisible(hWnd)) return true;
+            int len = GetWindowTextLength(hWnd);
+            if (len <= 0) return true;
+            var sb = new StringBuilder(len + 2);
+            GetWindowText(hWnd, sb, sb.Capacity);
+            uint pid = 0;
+            GetWindowThreadProcessId(hWnd, out pid);
+            list.Add(new NexusWinInfo { Handle = hWnd, Pid = pid, Title = sb.ToString() });
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    public static bool ForceActivate(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return false;
+        AllowSetForegroundWindow(-1);
+
+        if (IsIconic(hWnd)) {
+            ShowWindow(hWnd, 9); // SW_RESTORE
+        } else {
+            ShowWindow(hWnd, 5); // SW_SHOW
+        }
+
+        IntPtr fg = GetForegroundWindow();
+        uint dummy1 = 0;
+        uint dummy2 = 0;
+        uint curThread = GetCurrentThreadId();
+        uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out dummy1) : 0;
+        uint targetThread = GetWindowThreadProcessId(hWnd, out dummy2);
+
+        // Attach current helper thread to the foreground window's input queue (Agent Nexus) so Windows grants foreground switch
+        keybd_event(0x12, 0, 0, UIntPtr.Zero);
+        bool attachedFg = false;
+        bool attachedTarget = false;
+        try {
+            if (fgThread != 0 && curThread != fgThread) {
+                attachedFg = AttachThreadInput(curThread, fgThread, true);
+            }
+            if (targetThread != 0 && curThread != targetThread && targetThread != fgThread) {
+                attachedTarget = AttachThreadInput(curThread, targetThread, true);
+            }
+
+            SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            BringWindowToTop(hWnd);
+            SetForegroundWindow(hWnd);
+            SwitchToThisWindow(hWnd, true);
+        } finally {
+            if (attachedTarget) {
+                AttachThreadInput(curThread, targetThread, false);
+            }
+            if (attachedFg) {
+                AttachThreadInput(curThread, fgThread, false);
+            }
+            keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        }
+        return true;
+    }
+}
+"@
+
+function Invoke-UiaElement($el) {
+    if ($null -eq $el) { return $false }
+    try {
+        if ($el.Current.IsOffscreen) {
+            $scrollPat = $null
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scrollPat)) {
+                $scrollPat.ScrollIntoView()
+                Start-Sleep -Milliseconds 30
+            }
+        }
+    } catch {}
+    try {
+        $selPat = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selPat)) {
+            $selPat.Select()
+            return $true
+        }
+    } catch {}
+    try {
+        $invPat = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invPat)) {
+            $invPat.Invoke()
+            return $true
+        }
+    } catch {}
+    return $false
+}
+
+function Test-SidebarElementEligible([double]$winLeft, [double]$winWidth, [double]$elLeft, [double]$elWidth, [double]$elHeight) {
+    if ([double]::IsInfinity($elWidth) -or [double]::IsNaN($elWidth) -or $elWidth -le 0 -or $elHeight -le 0) {
+        return $false
+    }
+    if (-not [double]::IsInfinity($winWidth) -and -not [double]::IsNaN($winWidth) -and $winWidth -gt 0) {
+        $relLeft = $elLeft - $winLeft
+        $maxRelLeft = [Math]::Max(280.0, $winWidth * 0.24)
+        $maxRelRight = [Math]::Max(560.0, $winWidth * 0.36)
+        if ($relLeft -lt -20.0 -or $relLeft -gt $maxRelLeft -or ($relLeft + $elWidth) -gt $maxRelRight) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Test-AgyConversationLinkMatch([string]$urlValue, [string]$rawId) {
+    if (-not $urlValue -or -not $rawId) { return $false }
+    $val = $urlValue.Trim()
+    if ($val -notmatch '^(?i)(https?://(?:127\.0\.0\.1|localhost)(?::\d+)?/|/)') {
+        return $false
+    }
+    $escaped = [regex]::Escape($rawId.Trim())
+    return ($val -match "(?i)/c/$escaped(?:$|[/?#])")
+}
+
+function Test-IsExternalWebUrl([string]$urlValue) {
+    if (-not $urlValue) { return $false }
+    $val = $urlValue.Trim()
+    if ($val -match '^(?i)https?://(?!127\.0\.0\.1(?::|/|$)|localhost(?::|/|$))') {
+        return $true
+    }
+    return $false
+}
+
+function Test-IsGenericProjectName([string]$name) {
+    if (-not $name) { return $true }
+    if ($name -in @('Antigravity', 'Claude', 'Codex')) { return $true }
+    if ($env:USERNAME -and $name.Equals([string]$env:USERNAME, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+    }
+    return $false
+}
+
+function Select-TerminalTab([IntPtr]$hWnd, [string]$proj, [string]$cwdLeaf, [string]$title, [string]$cliKeyword) {
+    if (-not $script:uiaLoaded -or $hWnd -eq [IntPtr]::Zero) { return $false }
+    try {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($hWnd)
+        if ($null -eq $root) { return $false }
+        $cond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::TabItem
+        )
+        $tabs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        if ($null -eq $tabs -or $tabs.Count -le 1) { return ($null -ne $tabs -and $tabs.Count -eq 1) }
+
+        $bestTab = $null
+        $bestScore = 0
+        for ($i = 0; $i -lt $tabs.Count; $i++) {
+            $tab = $tabs.Item($i)
+            $tName = [string]$tab.Current.Name
+            if (-not $tName) { continue }
+            $sc = 0
+            if (-not (Test-IsGenericProjectName $proj) -and $tName.IndexOf($proj, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $sc += 100
+            }
+            if (-not (Test-IsGenericProjectName $cwdLeaf) -and $tName.IndexOf($cwdLeaf, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $sc += 85
+            }
+            if ($title -and $tName.IndexOf($title, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $sc += 70
+            }
+            if ($cliKeyword -and $tName.IndexOf($cliKeyword, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $sc += 45
+            }
+            if ($sc -gt $bestScore) {
+                $bestScore = $sc
+                $bestTab = $tab
+            }
+        }
+
+        if ($null -ne $bestTab -and $bestScore -ge 45) {
+            return (Invoke-UiaElement $bestTab)
+        }
+    } catch {}
+    return $false
+}
+
+function Get-WindowLeadTitle([string]$winTitle) {
+    if (-not $winTitle) { return '' }
+    $parts = $winTitle -split '\s+(?:-|—|–)\s+'
+    if ($null -ne $parts -and $parts.Length -gt 0) {
+        return ([string]$parts[0]).Trim()
+    }
+    return $winTitle.Trim()
+}
+
+function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$targetTitle, [string]$projectName, [string]$rawId, [string]$provider) {
+    if (-not $script:uiaLoaded -or $hWnd -eq [IntPtr]::Zero) {
+        return @{ selected = $false; selectionPath = 'none' }
+    }
+    if ($targetTitle) {
+        $leadTitle = Get-WindowLeadTitle $winTitle
+        if ($leadTitle -and $leadTitle.Equals($targetTitle, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return @{ selected = $true; selectionPath = 'already_active' }
+        }
+    }
+    try {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($hWnd)
+        if ($null -eq $root) {
+            return @{ selected = $false; selectionPath = 'none' }
+        }
+
+        # Fast exact conversation-ID match for Antigravity Desktop sidebar Hyperlinks (http://127.0.0.1:<port>/c/<rawId>)
+        if ($provider -eq 'antigravity' -and $rawId) {
+            $linkCond = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Hyperlink
+            )
+            $links = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $linkCond)
+            if ($null -ne $links) {
+                for ($i = 0; $i -lt $links.Count; $i++) {
+                    $lnk = $links.Item($i)
+                    $vp = $null
+                    if ($lnk.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+                        $val = [string]$vp.Current.Value
+                        if (Test-AgyConversationLinkMatch $val $rawId) {
+                            $ok = [bool](Invoke-UiaElement $lnk)
+                            return @{ selected = $ok; selectionPath = if ($ok) { 'agy_raw_id' } else { 'none' } }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (-not $targetTitle) {
+            return @{ selected = $false; selectionPath = 'none' }
+        }
+        $winRect = $root.Current.BoundingRectangle
+        $hasWinRect = (-not [double]::IsInfinity($winRect.Width) -and -not [double]::IsNaN($winRect.Width) -and $winRect.Width -gt 0)
+        $orCond = New-Object System.Windows.Automation.OrCondition(
+            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
+            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)),
+            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TreeItem)),
+            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Hyperlink)),
+            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem))
+        )
+        $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $orCond)
+        if ($null -eq $nodes) {
+            return @{ selected = $false; selectionPath = 'none' }
+        }
+
+        $sameAsProject = ($projectName -and $targetTitle.Equals($projectName, [System.StringComparison]::OrdinalIgnoreCase))
+        $bestEl = $null
+        $bestScore = 0
+        $bestTop = -1.0
+        $maxScan = [Math]::Min($nodes.Count, 2500)
+        for ($i = 0; $i -lt $maxScan; $i++) {
+            $el = $nodes.Item($i)
+            $elName = [string]$el.Current.Name
+            if (-not $elName) { continue }
+            $trimmed = $elName.Trim()
+            if (-not $trimmed) { continue }
+
+            # Never click action buttons that create a new conversation or spawn a new window
+            if ($trimmed -match '^(?i)(new conversation|new chat|new window|open in new window|create new|start new|新建|新建对话|新对话|新建会话|新建窗口|新窗口|打开新窗口)$') {
+                continue
+            }
+            if ($trimmed -match '(?i)\b(new window|open in new window|新建窗口|打开新窗口)\b' -and -not $trimmed.Equals($targetTitle, [System.StringComparison]::OrdinalIgnoreCase)) {
+                continue
+            }
+
+            $sc = 0
+            if ($trimmed.Equals($targetTitle, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $sc = 150
+            } elseif ($trimmed.IndexOf($targetTitle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $sc = 95
+            } else {
+                continue
+            }
+
+            $rect = $el.Current.BoundingRectangle
+            if ($hasWinRect) {
+                if (-not (Test-SidebarElementEligible $winRect.Left $winRect.Width $rect.Left $rect.Width $rect.Height)) {
+                    continue
+                }
+                $sc += 35
+            } elseif ([double]::IsInfinity($rect.Width) -or [double]::IsNaN($rect.Width) -or $rect.Width -le 0 -or $rect.Height -le 0) {
+                continue
+            }
+
+            $ct = $el.Current.ControlType
+            if ($ct -eq [System.Windows.Automation.ControlType]::Hyperlink) {
+                $vp = $null
+                if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+                    if (Test-IsExternalWebUrl ([string]$vp.Current.Value)) {
+                        continue
+                    }
+                }
+            }
+
+            if ($ct -eq [System.Windows.Automation.ControlType]::ListItem -or
+                $ct -eq [System.Windows.Automation.ControlType]::TreeItem -or
+                $ct -eq [System.Windows.Automation.ControlType]::Hyperlink -or
+                $ct -eq [System.Windows.Automation.ControlType]::TabItem) {
+                $sc += 12
+            }
+
+            $take = $false
+            if ($sc -gt $bestScore) {
+                $take = $true
+            } elseif ($sc -eq $bestScore -and $sameAsProject -and $rect.Top -gt $bestTop) {
+                $take = $true
+            }
+
+            if ($take) {
+                $bestScore = $sc
+                $bestEl = $el
+                $bestTop = [double]$rect.Top
+            }
+        }
+
+        if ($null -ne $bestEl -and $bestScore -ge 95) {
+            $ok = [bool](Invoke-UiaElement $bestEl)
+            return @{ selected = $ok; selectionPath = if ($ok) { 'sidebar_title' } else { 'none' } }
+        }
+    } catch {}
+    return @{ selected = $false; selectionPath = 'none' }
+}
+
+function Test-PidHasVisibleTerminal($procMap, $visibleWinExesByPid, [bool]$hasDedicatedTermWin, [uint32]$startPid) {
+    if ($startPid -eq 0 -or -not $procMap.ContainsKey($startPid)) { return $false }
+    $dedicatedSet = @('windowsterminal', 'uuyc', 'pwsh', 'powershell', 'cmd', 'conhost', 'openconsole', 'wezterm-gui', 'alacritty', 'mintty', 'hyper', 'tabby', 'warp', 'wave', 'cmder', 'conemu', 'conemu64')
+    $embeddedSet = @('obsidian', 'cursor', 'code', 'windsurf', 'idea64', 'pycharm64', 'webstorm64', 'goland64', 'clion64', 'rider64', 'devenv')
+    $headlessRunners = @('language_server_windows_x64', 'pythonw', 'wscript', 'cscript', 'agent nexus', 'antigravity', 'chatgpt')
+    $shellSet = @('pwsh', 'powershell', 'cmd', 'wsl', 'bash')
+
+    $visited = New-Object 'System.Collections.Generic.HashSet[uint32]'
+    $cur = $startPid
+    $sawDaemonRuntime = $false
+    for ($depth = 0; $depth -lt 14 -and $cur -gt 0; $depth++) {
+        if (-not $visited.Add($cur)) { break }
+        if (-not $procMap.ContainsKey($cur)) { break }
+        $entry = $procMap[$cur]
+        $exe = [string]$entry.ExeName
+
+        if ($exe -in $headlessRunners) {
+            return $false
+        }
+        if ($depth -gt 0 -and $exe -eq 'claude' -and $visibleWinExesByPid.ContainsKey($cur)) {
+            return $false
+        }
+
+        if ($visibleWinExesByPid.ContainsKey($cur)) {
+            $winExe = $visibleWinExesByPid[$cur]
+            if ($winExe -in $dedicatedSet -or $winExe -in $embeddedSet) {
+                return $true
+            }
+        }
+
+        if ($exe -in @('python', 'uvicorn', 'gunicorn', 'celery', 'pm2')) {
+            $sawDaemonRuntime = $true
+        }
+
+        $parentPid = [uint32]$entry.ParentPid
+        if ($parentPid -eq 0 -or $parentPid -eq $cur) { break }
+
+        if (-not $sawDaemonRuntime -and $hasDedicatedTermWin -and ($exe -in $shellSet) -and $procMap.ContainsKey($parentPid)) {
+            $parentExe = [string]$procMap[$parentPid].ExeName
+            if ($parentExe -eq 'explorer') {
+                return $true
+            }
+        }
+
+        $cur = $parentPid
+    }
+    return $false
+}
+
+function Test-TerminalReachability($req) {
+    $procMap = [NexusWin32]::SnapshotProcesses()
+    $wins = [NexusWin32]::ListVisibleWindows()
+    $dedicatedSet = @('windowsterminal', 'uuyc', 'pwsh', 'powershell', 'cmd', 'conhost', 'openconsole', 'wezterm-gui', 'alacritty', 'mintty', 'hyper', 'tabby', 'warp', 'wave', 'cmder', 'conemu', 'conemu64')
+    $embeddedSet = @('obsidian', 'cursor', 'code', 'windsurf', 'idea64', 'pycharm64', 'webstorm64', 'goland64', 'clion64', 'rider64', 'devenv')
+    $shellOrCliSet = @('pwsh', 'powershell', 'cmd', 'wsl', 'bash', 'agy', 'claude', 'codex')
+
+    $visibleWinExesByPid = @{}
+    $hasDedicatedTermWin = $false
+    $hasVisibleEmbeddedWin = $false
+
+    foreach ($w in $wins) {
+        if (-not $procMap.ContainsKey($w.Pid)) { continue }
+        $exe = [string]$procMap[$w.Pid].ExeName
+        if ($exe -eq 'agent nexus' -or $w.Title -match 'Agent Nexus') { continue }
+        $visibleWinExesByPid[$w.Pid] = $exe
+        if ($exe -in $dedicatedSet) {
+            $hasDedicatedTermWin = $true
+        } elseif ($exe -in $embeddedSet) {
+            $hasVisibleEmbeddedWin = $true
+        }
+    }
+
+    $hasActiveEmbeddedShell = $false
+    if (-not $hasDedicatedTermWin -and $hasVisibleEmbeddedWin) {
+        foreach ($kv in $procMap.GetEnumerator()) {
+            $pEntry = $kv.Value
+            if ($pEntry.ExeName -in $shellOrCliSet) {
+                if (Test-PidHasVisibleTerminal $procMap $visibleWinExesByPid $false ([uint32]$pEntry.Pid)) {
+                    $hasActiveEmbeddedShell = $true
+                    break
+                }
+            }
+        }
+    }
+
+    $hasGenericTerminalWindow = ($hasDedicatedTermWin -or $hasActiveEmbeddedShell)
+    $reachablePids = @{}
+    if ($null -ne $req.pids) {
+        foreach ($rawPid in $req.pids) {
+            $pVal = [uint32]$rawPid
+            if ($pVal -gt 0) {
+                $reachablePids[[string]$pVal] = [bool](Test-PidHasVisibleTerminal $procMap $visibleWinExesByPid $hasDedicatedTermWin $pVal)
+            }
+        }
+    }
+
+    return @{
+        hasGenericTerminalWindow = [bool]$hasGenericTerminalWindow
+        reachablePids = $reachablePids
+    }
+}
+
+function Test-WindowHostEligible([string]$surface, [string]$provider, [string]$exeName, [string]$winTitle, [bool]$isAncestor, [bool]$isCliHost) {
+    $exe = ([string]$exeName).ToLowerInvariant()
+    if (-not $exe) { return $false }
+
+    if ($surface -eq 'desktop') {
+        if ($provider -eq 'antigravity') {
+            return ($exe -eq 'antigravity')
+        }
+        if ($provider -eq 'claude') {
+            return ($exe -eq 'claude' -or ($exe -eq 'applicationframehost' -and $winTitle -match '(?i)\bclaude\b'))
+        }
+        if ($provider -eq 'codex') {
+            return ($exe -in @('chatgpt', 'codex') -or ($exe -eq 'applicationframehost' -and $winTitle -match '(?i)\b(chatgpt|codex)\b'))
+        }
+        return $false
+    }
+
+    if ($surface -eq 'ide') {
+        if ($isAncestor) { return $true }
+        return ($exe -in @('antigravity', 'code', 'cursor', 'windsurf', 'idea64', 'pycharm64', 'webstorm64', 'goland64', 'clion64', 'rider64', 'devenv'))
+    }
+
+    if ($isAncestor -or $isCliHost) { return $true }
+    return ($exe -in @('windowsterminal', 'uuyc', 'pwsh', 'powershell', 'cmd', 'conhost', 'openconsole', 'wezterm-gui', 'alacritty', 'mintty', 'hyper', 'tabby', 'warp', 'wave', 'cmder', 'conemu', 'conemu64', 'obsidian', 'cursor', 'code', 'windsurf'))
+}
+
+function Select-TargetWindowCandidate($req, $candidates, $ancestors, $cliHostPids) {
+    $proj = [string]$req.projectName
+    $cwd = [string]$req.cwd
+    $cwdLeaf = if ($cwd) { Split-Path $cwd -Leaf } else { '' }
+    $uiaTargetTitle = [string]$req.uiaTargetTitle
+    $provider = [string]$req.provider
+    $surface = [string]$req.surface
+
+    $bestWin = $null
+    $bestExe = ''
+    $bestScore = -1
+
+    foreach ($w in $candidates) {
+        $pName = ([string]$w.ExeName).ToLowerInvariant()
+        $wTitle = [string]$w.Title
+        if ($pName -eq 'agent nexus' -or $wTitle -match 'Agent Nexus') { continue }
+
+        $wPid = [uint32]$w.Pid
+        $isAnc = ($null -ne $ancestors -and $ancestors.Contains($wPid))
+        $isCli = ($null -ne $cliHostPids -and $cliHostPids.Contains($wPid))
+        if (-not (Test-WindowHostEligible $surface $provider $pName $wTitle $isAnc $isCli)) {
+            continue
+        }
+
+        $score = 55
+        if ($isAnc) { $score += 200 }
+        elseif ($isCli) { $score += 90 }
+
+        if (-not (Test-IsGenericProjectName $proj) -and $wTitle -and ($wTitle.IndexOf($proj, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+            $score += 75
+        } elseif (-not (Test-IsGenericProjectName $cwdLeaf) -and $wTitle -and ($wTitle.IndexOf($cwdLeaf, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+            $score += 65
+        }
+
+        $leadTitle = Get-WindowLeadTitle $wTitle
+        if ($uiaTargetTitle -and $leadTitle -and $leadTitle.Equals($uiaTargetTitle, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $score += 150
+        } elseif ($uiaTargetTitle -and $wTitle -and ($wTitle.IndexOf($uiaTargetTitle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+            $score += 70
+        }
+
+        if ($score -gt $bestScore -and $score -ge 45) {
+            $bestScore = $score
+            $bestWin = $w
+            $bestExe = $pName
+        }
+    }
+
+    return @{ win = $bestWin; exe = $bestExe; score = $bestScore }
+}
+
+function Focus-TargetWindow($req) {
+    $procMap = [NexusWin32]::SnapshotProcesses()
+    $wins = [NexusWin32]::ListVisibleWindows()
+
+    $proj = [string]$req.projectName
+    $cwd = [string]$req.cwd
+    $cwdLeaf = if ($cwd) { Split-Path $cwd -Leaf } else { '' }
+    $title = [string]$req.title
+    $rawId = [string]$req.rawId
+    $uiaTargetTitle = [string]$req.uiaTargetTitle
+    $provider = [string]$req.provider
+    $surface = [string]$req.surface
+    $pidVal = if ($null -ne $req.pid -and [int]$req.pid -gt 0) { [uint32]$req.pid } else { [uint32]0 }
+    $selectOnly = [bool]$req.selectOnly
+
+    $ancestors = if ($pidVal -gt 0) {
+        [NexusWin32]::GetAncestorsFromMap($procMap, $pidVal)
+    } else {
+        New-Object 'System.Collections.Generic.HashSet[uint32]'
+    }
+
+    $cliExeHint = ''
+    if ($surface -eq 'terminal') {
+        if ($provider -eq 'antigravity') { $cliExeHint = 'agy' }
+        elseif ($provider -eq 'claude') { $cliExeHint = 'claude' }
+        elseif ($provider -eq 'codex') { $cliExeHint = 'codex' }
+    }
+    $cliHostPids = if ($pidVal -eq 0 -and $cliExeHint) {
+        [NexusWin32]::FindAncestorsOfMatchingExe($procMap, $cliExeHint)
+    } else {
+        New-Object 'System.Collections.Generic.HashSet[uint32]'
+    }
+
+    $candidates = New-Object System.Collections.ArrayList
+    foreach ($w in $wins) {
+        $pEntry = if ($procMap.ContainsKey($w.Pid)) { $procMap[$w.Pid] } else { $null }
+        $pName = if ($null -ne $pEntry) { $pEntry.ExeName } else { '' }
+        [void]$candidates.Add(@{
+            Handle = $w.Handle
+            Pid = $w.Pid
+            Title = $w.Title
+            ExeName = $pName
+        })
+    }
+
+    $matched = Select-TargetWindowCandidate $req $candidates $ancestors $cliHostPids
+    $bestWin = $matched.win
+    $bestExe = $matched.exe
+
+    if ($null -eq $bestWin) {
+        return @{
+            focused = $false
+            selectedItem = $false
+            matchedExe = ''
+            matchedTitle = ''
+            matchScore = 0
+            selectionPath = 'no_window'
+        }
+    }
+
+    $focused = $true
+    $wasIconic = [NexusWin32]::IsIconic($bestWin.Handle)
+    if (-not $selectOnly) {
+        $focused = [NexusWin32]::ForceActivate($bestWin.Handle)
+        if ($wasIconic) {
+            Start-Sleep -Milliseconds 80
+        }
+    }
+
+    $selectedItem = $false
+    $selectionPath = 'none'
+    if ($bestExe -like '*windowsterminal*') {
+        $selectedItem = [bool](Select-TerminalTab $bestWin.Handle $proj $cwdLeaf $title $cliExeHint)
+        $selectionPath = if ($selectedItem) { 'terminal_tab' } else { 'none' }
+    } elseif ($surface -eq 'desktop' -and ($uiaTargetTitle -or ($provider -eq 'antigravity' -and $rawId))) {
+        $selRes = Select-AppConversationItem $bestWin.Handle $bestWin.Title $uiaTargetTitle $proj $rawId $provider
+        $selectedItem = [bool]$selRes.selected
+        $selectionPath = [string]$selRes.selectionPath
+    }
+
+    $bestTitleShort = [string]$bestWin.Title
+    if ($bestTitleShort.Length -gt 80) {
+        $bestTitleShort = $bestTitleShort.Substring(0, 80)
+    }
+
+    return @{
+        focused = [bool]$focused
+        selectedItem = [bool]$selectedItem
+        matchedExe = [string]$bestExe
+        matchedTitle = [string]$bestTitleShort
+        matchScore = [int]$matched.score
+        selectionPath = [string]$selectionPath
+    }
+}
+
+while ($true) {
+    $line = [Console]::In.ReadLine()
+    if ($null -eq $line) { break }
+    $trimmed = $line.Trim()
+    if (-not $trimmed) { continue }
+
+    $resp = @{ id = 0; ok = $false }
+    try {
+        $req = $trimmed | ConvertFrom-Json
+        $resp.id = $req.id
+        switch ([string]$req.cmd) {
+            'ping' {
+                $resp.ok = $true
+            }
+            'selfTest' {
+                $map = [NexusWin32]::SnapshotProcesses()
+                $targetPid = [uint32]$req.targetPid
+                $anc = [NexusWin32]::GetAncestorsFromMap($map, [uint32]$PID)
+                $resp.ok = $true
+                $resp.uiaLoaded = [bool]$script:uiaLoaded
+                $resp.foundTargetPid = [bool]$anc.Contains($targetPid)
+            }
+            'makePopupFrameless' {
+                $hwndVal = [int64]$req.hwnd
+                $after = [NexusWin32]::MakePopupFrameless([IntPtr]$hwndVal)
+                $resp.ok = ($after -ne 0)
+                $resp.afterStyle = ("0x{0:X8}" -f $after)
+            }
+            'selfTestPopup' {
+                $dwmHr = -1
+                $after = [NexusWin32]::SelfTestPopupStyle([ref]$dwmHr)
+                $resp.ok = ($after -ne 0)
+                $resp.afterStyle = ("0x{0:X8}" -f $after)
+                $resp.dwmRoundHr = [int]$dwmHr
+            }
+            'focus' {
+                $res = Focus-TargetWindow $req
+                $resp.ok = [bool]$res.focused
+                $resp.selectedItem = [bool]$res.selectedItem
+                $resp.matchedExe = [string]$res.matchedExe
+                $resp.matchedTitle = [string]$res.matchedTitle
+                $resp.matchScore = [int]$res.matchScore
+                $resp.selectionPath = [string]$res.selectionPath
+            }
+            'inspectTerminalHosts' {
+                $res = Test-TerminalReachability $req
+                $resp.ok = $true
+                $resp.hasGenericTerminalWindow = [bool]$res.hasGenericTerminalWindow
+                $resp.reachablePids = $res.reachablePids
+            }
+            'selfTestWindowMatch' {
+                $testCandidates = New-Object System.Collections.ArrayList
+                if ($null -ne $req.windows) {
+                    foreach ($item in $req.windows) {
+                        [void]$testCandidates.Add(@{
+                            Handle = [int64]$item.handle
+                            Pid = [uint32]$item.pid
+                            Title = [string]$item.title
+                            ExeName = [string]$item.exeName
+                        })
+                    }
+                }
+                $emptySet = New-Object 'System.Collections.Generic.HashSet[uint32]'
+                $res = Select-TargetWindowCandidate $req.req $testCandidates $emptySet $emptySet
+                $resp.ok = $true
+                $resp.matchedHandle = if ($null -ne $res.win) { [int64]$res.win.Handle } else { 0 }
+                $resp.matchedExe = [string]$res.exe
+            }
+            'selfTestSidebarMatch' {
+                $resp.ok = $true
+                $resp.sidebarAllowed = [bool](Test-SidebarElementEligible ([double]$req.winLeft) ([double]$req.winWidth) ([double]$req.elLeft) ([double]$req.elWidth) ([double]$req.elHeight))
+                $resp.agyLinkMatched = [bool](Test-AgyConversationLinkMatch ([string]$req.urlValue) ([string]$req.rawId))
+                $resp.externalWebBlocked = [bool](Test-IsExternalWebUrl ([string]$req.urlValue))
+            }
+            'createShortcut' {
+                $ws = New-Object -ComObject WScript.Shell
+                $sc = $ws.CreateShortcut([string]$req.shortcutPath)
+                $sc.TargetPath = [string]$req.targetPath
+                $sc.WorkingDirectory = Split-Path ([string]$req.targetPath) -Parent
+                if ($req.iconPath) { $sc.IconLocation = [string]$req.iconPath }
+                $sc.Description = 'Agent Nexus AI Mission Control'
+                $sc.Save()
+                $resp.ok = $true
+            }
+        }
+    } catch {
+        $resp.ok = $false
+        $resp.error = $_.Exception.Message
+    }
+
+    $outJson = $resp | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($outJson)
+    [Console]::Out.Flush()
+}

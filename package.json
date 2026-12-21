@@ -1,0 +1,45 @@
+{
+  "name": "agent-nexus",
+  "productName": "Agent Nexus",
+  "version": "1.0.0",
+  "description": "Windows 11 AI Agent Mission Control HUD & Command Deck",
+  "license": "MIT",
+  "author": "x7zachary",
+  "homepage": "https://github.com/x7zachary/agent-nexus#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/x7zachary/agent-nexus.git"
+  },
+  "main": "dist-electron/main/index.js",
+  "scripts": {
+    "dev:vite": "vite --port 5179 --strictPort",
+    "build:renderer": "vite build",
+    "build:main": "tsc -p tsconfig.main.json",
+    "build": "npm run generate:icon && npm run build:renderer && npm run build:main",
+    "generate:icon": "node scripts/generate-icon.mjs",
+    "start": "npm run build && electron .",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.main.json --noEmit",
+    "check": "npm run typecheck && npm test",
+    "pack": "npm run build && node scripts/pack.mjs"
+  },
+  "dependencies": {
+    "framer-motion": "^12.4.7",
+    "lucide-react": "^0.477.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@electron/packager": "^18.3.6",
+    "@tailwindcss/vite": "^4.0.9",
+    "@types/node": "^22.13.5",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^35.0.2",
+    "tailwindcss": "^4.0.9",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.7"
+  }
+}
