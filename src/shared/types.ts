@@ -122,6 +122,7 @@ export interface DashboardSnapshot {
   quotas?: ProviderQuotasMap;
   adapterHealth?: AdapterHealthMap;
   deckVisible?: boolean;
+  hudAutoExpanded?: boolean;
   counts: {
     waiting: number;
     review: number;

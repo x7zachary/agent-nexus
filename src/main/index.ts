@@ -26,7 +26,11 @@ import { AgyQuotaPoller } from './quota/quotaTracker';
 import { resolveSessionJumpPlan } from './windows/deepLinkResolver';
 import { TrayManager } from './windows/trayManager';
 import { Win32Bridge } from './windows/win32Bridge';
-import { WindowManager } from './windows/windowManager';
+import {
+  WindowManager,
+  resolveHudAutoExpandState,
+  type HudAutoExpandEvent,
+} from './windows/windowManager';
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -90,6 +94,25 @@ async function bootstrapApp(): Promise<void> {
     }
   };
 
+  let hudAutoExpanded = false;
+
+  const syncHudAutoExpand = (event: HudAutoExpandEvent): boolean => {
+    const settings = store.getSettings();
+    const baseSnapshot = store.getDashboardSnapshot(getHooksState());
+    const urgentCount = baseSnapshot.counts.waiting + baseSnapshot.counts.review;
+    const nextAuto = resolveHudAutoExpandState({
+      hudMinimized: Boolean(settings.hudMinimized),
+      dndEnabled: settings.dndEnabled,
+      urgentCount,
+      prevAutoExpanded: hudAutoExpanded,
+      event,
+    });
+    hudAutoExpanded = nextAuto;
+    const effectiveMinimized = Boolean(settings.hudMinimized) && !nextAuto;
+    windowManager.setHudMinimized(effectiveMinimized);
+    return nextAuto;
+  };
+
   const handleUpdateSettings = (patch: Partial<NexusSettings>): NexusSettings => {
     const updated = store.updateSettings(patch);
     if (
@@ -103,8 +126,12 @@ async function bootstrapApp(): Promise<void> {
     if (patch.hudVisible !== undefined) {
       windowManager.setHudVisible(updated.hudVisible, updated);
     }
-    if (patch.hudMinimized !== undefined) {
-      windowManager.setHudMinimized(Boolean(updated.hudMinimized));
+    if (patch.hudMinimized === true) {
+      syncHudAutoExpand('user_minimize');
+    } else if (patch.hudMinimized === false) {
+      syncHudAutoExpand('user_expand');
+    } else if (patch.dndEnabled !== undefined) {
+      syncHudAutoExpand('sync');
     }
     if (patch.autoLaunch !== undefined) {
       applyAutoLaunch(updated.autoLaunch);
@@ -158,6 +185,10 @@ async function bootstrapApp(): Promise<void> {
   const dispatchAlerts = (alerts: AlertEvent[]): void => {
     if (alerts.length === 0) return;
     const settings = store.getSettings();
+    if (!settings.dndEnabled && settings.hudMinimized) {
+      syncHudAutoExpand('alert');
+      pushSnapshot();
+    }
     if (settings.dndEnabled || !settings.soundEnabled) return;
 
     for (const alert of alerts) {
@@ -174,9 +205,11 @@ async function bootstrapApp(): Promise<void> {
   const getFullSnapshot = () => ({
     ...store.getDashboardSnapshot(getHooksState()),
     deckVisible: windowManager.isDeckExpanded(),
+    hudAutoExpanded,
   });
 
   const pushSnapshot = (): void => {
+    syncHudAutoExpand('sync');
     const snapshot = getFullSnapshot();
     windowManager.broadcastSnapshot(snapshot);
     trayManager.update(snapshot);
@@ -395,6 +428,14 @@ async function bootstrapApp(): Promise<void> {
     process.argv.includes('--minimized') || process.env.NEXUS_HEADLESS_SMOKE === '1';
 
   windowManager.ensureHudWindow(initialSettings);
+  if (
+    initialSettings.hudMinimized &&
+    !initialSettings.dndEnabled &&
+    store.getDashboardSnapshot(getHooksState()).counts.waiting > 0
+  ) {
+    syncHudAutoExpand('alert');
+    pushSnapshot();
+  }
   windowManager.ensureDeckWindow(!launchedMinimized);
   trayManager.init(getFullSnapshot());
 
@@ -415,6 +456,7 @@ async function bootstrapApp(): Promise<void> {
     const session = store.getSessionById(sessionId);
     if (!session) return false;
 
+    const wasAutoExpanded = hudAutoExpanded;
     const rollback =
       session.phase === 'READY_REVIEW' || session.phase === 'WAITING_ACTION'
         ? store.acknowledgeSessionWithRollback(sessionId)
@@ -484,6 +526,9 @@ async function bootstrapApp(): Promise<void> {
       );
       if (rollback) {
         store.revertAcknowledge(rollback);
+        if (wasAutoExpanded) {
+          syncHudAutoExpand('alert');
+        }
         pushSnapshot();
       }
       return false;

@@ -397,4 +397,111 @@ describe('WindowManager HUD opacity, corner-anchored mini-orb & bidirectional De
 
     expect(onSaved).toHaveBeenLastCalledWith({ x: 1498, y: 890 });
   });
+
+  it('auto-expands minimized mini-orb on new alert, holds while urgent > 0, auto-re-minimizes when cleared, and respects manual minimize & DND', async () => {
+    const { resolveHudAutoExpandState, computeHudSnapshotSignature } = await import(
+      '../../src/main/windows/windowManager'
+    );
+
+    // Mini-orb + new alert (not DND, urgent > 0) -> auto-expand
+    expect(
+      resolveHudAutoExpandState({
+        hudMinimized: true,
+        dndEnabled: false,
+        urgentCount: 1,
+        prevAutoExpanded: false,
+        event: 'alert',
+      }),
+    ).toBe(true);
+
+    // sync while urgent > 0 -> stays auto-expanded
+    expect(
+      resolveHudAutoExpandState({
+        hudMinimized: true,
+        dndEnabled: false,
+        urgentCount: 1,
+        prevAutoExpanded: true,
+        event: 'sync',
+      }),
+    ).toBe(true);
+
+    // sync once all urgent items are handled -> shrinks right back to mini-orb
+    expect(
+      resolveHudAutoExpandState({
+        hudMinimized: true,
+        dndEnabled: false,
+        urgentCount: 0,
+        prevAutoExpanded: true,
+        event: 'sync',
+      }),
+    ).toBe(false);
+
+    // user clicks minimize while urgent > 0 -> collapses back and stays collapsed on sync
+    expect(
+      resolveHudAutoExpandState({
+        hudMinimized: true,
+        dndEnabled: false,
+        urgentCount: 2,
+        prevAutoExpanded: true,
+        event: 'user_minimize',
+      }),
+    ).toBe(false);
+    expect(
+      resolveHudAutoExpandState({
+        hudMinimized: true,
+        dndEnabled: false,
+        urgentCount: 2,
+        prevAutoExpanded: false,
+        event: 'sync',
+      }),
+    ).toBe(false);
+
+    // alert while DND is enabled -> stays mini-orb
+    expect(
+      resolveHudAutoExpandState({
+        hudMinimized: true,
+        dndEnabled: true,
+        urgentCount: 1,
+        prevAutoExpanded: false,
+        event: 'alert',
+      }),
+    ).toBe(false);
+
+    // manual expand / non-minimized mode -> autoExpanded is always false
+    expect(
+      resolveHudAutoExpandState({
+        hudMinimized: true,
+        dndEnabled: false,
+        urgentCount: 1,
+        prevAutoExpanded: true,
+        event: 'user_expand',
+      }),
+    ).toBe(false);
+    expect(
+      resolveHudAutoExpandState({
+        hudMinimized: false,
+        dndEnabled: false,
+        urgentCount: 1,
+        prevAutoExpanded: true,
+        event: 'alert',
+      }),
+    ).toBe(false);
+
+    // Signature changes when hudAutoExpanded flips so renderer always updates
+    const baseSnap = {
+      sessions: [],
+      settings: { ...DEFAULT_NEXUS_SETTINGS, hudMinimized: true },
+      hooks: {
+        claudeInstalled: true,
+        antigravityInstalled: true,
+        claudeBackupExists: false,
+        antigravityBackupExists: false,
+        serverPort: 47821,
+      },
+      counts: { waiting: 1, review: 0, running: 0, idle: 0 },
+    };
+    expect(computeHudSnapshotSignature({ ...baseSnap, hudAutoExpanded: false })).not.toBe(
+      computeHudSnapshotSignature({ ...baseSnap, hudAutoExpanded: true }),
+    );
+  });
 });

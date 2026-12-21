@@ -19,8 +19,32 @@ const SNAP_THRESHOLD_PX = 26;
 const EDGE_MARGIN_PX = 16;
 const HOVER_POLL_INTERVAL_MS = 160;
 
+export type HudAutoExpandEvent = 'alert' | 'sync' | 'user_minimize' | 'user_expand';
+
+export function resolveHudAutoExpandState(input: {
+  hudMinimized: boolean;
+  dndEnabled: boolean;
+  urgentCount: number;
+  prevAutoExpanded: boolean;
+  event: HudAutoExpandEvent;
+}): boolean {
+  if (
+    !input.hudMinimized ||
+    input.dndEnabled ||
+    input.urgentCount <= 0 ||
+    input.event === 'user_minimize' ||
+    input.event === 'user_expand'
+  ) {
+    return false;
+  }
+  if (input.event === 'alert') {
+    return true;
+  }
+  return input.prevAutoExpanded;
+}
+
 export function computeHudSnapshotSignature(snapshot: DashboardSnapshot): string {
-  const { counts, settings, deckVisible, sessions, quotas } = snapshot;
+  const { counts, settings, deckVisible, hudAutoExpanded, sessions, quotas } = snapshot;
   let minActiveQuotaPct: number | undefined;
   if (quotas) {
     for (const s of sessions) {
@@ -55,6 +79,7 @@ export function computeHudSnapshotSignature(snapshot: DashboardSnapshot): string
     counts,
     settings,
     deckVisible: Boolean(deckVisible),
+    hudAutoExpanded: Boolean(hudAutoExpanded),
     minActiveQuotaPct: minActiveQuotaPct ?? null,
     topUrgent,
   });

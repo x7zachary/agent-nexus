@@ -111,7 +111,7 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const { counts, sessions, settings } = snapshot;
-  const isMinimized = Boolean(settings.hudMinimized);
+  const isMinimized = Boolean(settings.hudMinimized) && !Boolean(snapshot.hudAutoExpanded);
   const deckExpanded = Boolean(snapshot.deckVisible);
 
   const onUpdateSettingsRef = useRef(onUpdateSettings);

@@ -226,4 +226,40 @@ describe('HudPillView minimize button, bidirectional Deck toggle & mini-orb poin
     expect(html).toContain('text-[0.75rem]');
     expect(html).toContain('w-6 h-6');
   });
+
+  it('expands full urgent drawer while hudMinimized is true when hudAutoExpanded is true, and returns to mini-orb when false', () => {
+    const autoExpandedHtml = renderToStaticMarkup(
+      React.createElement(HudPillModule.HudPillView, {
+        snapshot: makeSnapshot({
+          settings: { ...DEFAULT_NEXUS_SETTINGS, hudMinimized: true },
+          hudAutoExpanded: true,
+        }),
+        onFocusWindow: () => {},
+        onAcknowledge: () => {},
+        onUpdateSettings: () => {},
+        onOpenDeck: () => {},
+      }),
+    );
+
+    expect(autoExpandedHtml).toContain('demo-trader');
+    expect(autoExpandedHtml).toContain('处理');
+    expect(autoExpandedHtml).toContain('aria-label="最小化灵动岛"');
+    expect(autoExpandedHtml).not.toContain('aria-label="展开灵动岛（2 项待处理）"');
+
+    const collapsedAgainHtml = renderToStaticMarkup(
+      React.createElement(HudPillModule.HudPillView, {
+        snapshot: makeSnapshot({
+          settings: { ...DEFAULT_NEXUS_SETTINGS, hudMinimized: true },
+          hudAutoExpanded: false,
+        }),
+        onFocusWindow: () => {},
+        onAcknowledge: () => {},
+        onUpdateSettings: () => {},
+        onOpenDeck: () => {},
+      }),
+    );
+
+    expect(collapsedAgainHtml).toContain('aria-label="展开灵动岛（2 项待处理）"');
+    expect(collapsedAgainHtml).not.toContain('demo-trader');
+  });
 });
