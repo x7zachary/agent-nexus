@@ -466,9 +466,14 @@ export class Win32Bridge {
   public async selfTestSidebarMatch(params: {
     winLeft: number;
     winWidth: number;
+    winTop?: number;
+    winHeight?: number;
     elLeft: number;
+    elTop?: number;
     elWidth: number;
     elHeight: number;
+    origPct?: number;
+    viewPct?: number;
     urlValue?: string;
     rawId?: string;
   }): Promise<{
@@ -476,6 +481,8 @@ export class Win32Bridge {
     sidebarAllowed: boolean;
     agyLinkMatched: boolean;
     externalWebBlocked: boolean;
+    scrollerAllowed: boolean;
+    scrollStops: number[];
   }> {
     const res = await this.callRpc({ cmd: 'selfTestSidebarMatch', ...params }, 5000);
     return {
@@ -483,6 +490,10 @@ export class Win32Bridge {
       sidebarAllowed: res.sidebarAllowed === true,
       agyLinkMatched: res.agyLinkMatched === true,
       externalWebBlocked: res.externalWebBlocked === true,
+      scrollerAllowed: res.scrollerAllowed === true,
+      scrollStops: Array.isArray(res.scrollStops)
+        ? res.scrollStops.map((v) => Number(v)).filter((v) => Number.isFinite(v))
+        : [],
     };
   }
 

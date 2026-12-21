@@ -203,6 +203,61 @@ describe('Win32Bridge PowerShell C# user32 P/Invoke worker', () => {
       expect(chatPaneBlocked.agyLinkMatched).toBe(false);
       expect(chatPaneBlocked.externalWebBlocked).toBe(true);
 
+      // Virtualized sidebar scroll container eligibility & stop generation (HiDPI 3226x1930)
+      const sidebarScrollerOk = await bridge.selfTestSidebarMatch({
+        winLeft: -13,
+        winTop: -13,
+        winWidth: 3226,
+        winHeight: 1930,
+        elLeft: 0,
+        elTop: 422,
+        elWidth: 512,
+        elHeight: 1360,
+        origPct: 38.8,
+        viewPct: 39.7,
+      });
+      expect(sidebarScrollerOk.scrollerAllowed).toBe(true);
+      expect(sidebarScrollerOk.scrollStops[0]).toBe(0);
+      expect(sidebarScrollerOk.scrollStops[sidebarScrollerOk.scrollStops.length - 1]).toBe(100);
+      expect(sidebarScrollerOk.scrollStops.length).toBeLessThanOrEqual(4);
+      expect(sidebarScrollerOk.scrollStops.every((p) => Math.abs(p - 38.8) >= 8)).toBe(true);
+
+      const chatScrollerBlocked = await bridge.selfTestSidebarMatch({
+        winLeft: -13,
+        winTop: -13,
+        winWidth: 3226,
+        winHeight: 1930,
+        elLeft: 514,
+        elTop: 92,
+        elWidth: 2670,
+        elHeight: 1600,
+      });
+      expect(chatScrollerBlocked.scrollerAllowed).toBe(false);
+
+      const webviewScrollerBlocked = await bridge.selfTestSidebarMatch({
+        winLeft: -13,
+        winTop: -13,
+        winWidth: 3226,
+        winHeight: 1930,
+        elLeft: 0,
+        elTop: 0,
+        elWidth: 2560,
+        elHeight: 1600,
+      });
+      expect(webviewScrollerBlocked.scrollerAllowed).toBe(false);
+
+      const tinyScrollerBlocked = await bridge.selfTestSidebarMatch({
+        winLeft: -13,
+        winTop: -13,
+        winWidth: 3226,
+        winHeight: 1930,
+        elLeft: 62,
+        elTop: 1534,
+        elWidth: 2,
+        elHeight: 2,
+      });
+      expect(tinyScrollerBlocked.scrollerAllowed).toBe(false);
+
       // Focus black-box diagnostics record structured miss cleanly when no target window exists
       const missRes = await bridge.focusSessionWindow({
         provider: 'codex',
