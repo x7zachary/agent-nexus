@@ -23,7 +23,7 @@ import {
 } from './hooks/hookInstaller';
 import { startHookServer, type RunningHookServer } from './hooks/hookServer';
 import { AgyQuotaPoller } from './quota/quotaTracker';
-import { resolveSessionJumpPlan } from './windows/deepLinkResolver';
+import { didSessionJumpSucceed, resolveSessionJumpPlan } from './windows/deepLinkResolver';
 import { TrayManager } from './windows/trayManager';
 import { Win32Bridge } from './windows/win32Bridge';
 import {
@@ -512,7 +512,7 @@ async function bootstrapApp(): Promise<void> {
       }
     }
 
-    const succeeded = protocolOpened || res.focused;
+    const succeeded = didSessionJumpSucceed(session, protocolOpened, res);
     if (!succeeded) {
       console.warn(
         '[nexus:focus-miss]',

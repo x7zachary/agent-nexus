@@ -95,4 +95,68 @@ describe('resolveSessionJumpPlan precision one-click navigation', () => {
     expect(obsidianEmbeddedPlan.wakeDeepLink).toBeUndefined();
     expect(obsidianEmbeddedPlan.useWin32TabOrItemSelect).toBe(true);
   });
+
+  it('requires conversation selection (not merely window activation) before marking Antigravity Desktop jump as succeeded', async () => {
+    const mod = (await import('../../src/main/windows/deepLinkResolver')) as unknown as {
+      didSessionJumpSucceed?: (
+        session: AgentSession,
+        protocolOpened: boolean,
+        res: { focused: boolean; selectedItem: boolean; selectionPath: string },
+      ) => boolean;
+    };
+    expect(mod.didSessionJumpSucceed).toBeTypeOf('function');
+
+    const agyDesktop = makeSession({
+      provider: 'antigravity',
+      surface: 'desktop',
+      rawId: '9131ac7e-565f-49d8-a585-06d2473602b4',
+      title: 'Other tasks',
+    });
+
+    // Window focused onto a different chat, but target conversation item NOT selected -> MUST be false (rollback ack!)
+    expect(
+      mod.didSessionJumpSucceed!(agyDesktop, false, {
+        focused: true,
+        selectedItem: false,
+        selectionPath: 'none',
+      }),
+    ).toBe(false);
+
+    // Tray wake protocol opened Antigravity, yet conversation switch still missed -> MUST be false!
+    expect(
+      mod.didSessionJumpSucceed!(agyDesktop, true, {
+        focused: true,
+        selectedItem: false,
+        selectionPath: 'none',
+      }),
+    ).toBe(false);
+
+    // Exact conversation item selected (or already active) -> true
+    expect(
+      mod.didSessionJumpSucceed!(agyDesktop, false, {
+        focused: true,
+        selectedItem: true,
+        selectionPath: 'agy_raw_id',
+      }),
+    ).toBe(true);
+
+    // Terminal / Claude Desktop / Codex deep-link where window focus or thread deep-link succeeded -> true
+    const terminalSession = makeSession({ surface: 'terminal' });
+    expect(
+      mod.didSessionJumpSucceed!(terminalSession, false, {
+        focused: true,
+        selectedItem: false,
+        selectionPath: 'none',
+      }),
+    ).toBe(true);
+
+    const codexDesktop = makeSession({ provider: 'codex', surface: 'desktop' });
+    expect(
+      mod.didSessionJumpSucceed!(codexDesktop, true, {
+        focused: false,
+        selectedItem: false,
+        selectionPath: 'no_window',
+      }),
+    ).toBe(true);
+  });
 });

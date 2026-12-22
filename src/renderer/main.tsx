@@ -125,7 +125,7 @@ const AppRoot: React.FC = () => {
   const handleFocus = (sessionId: string) => {
     void window.nexusApi?.focusSessionWindow(sessionId).then((focused) => {
       if (focused === false) {
-        setFocusNotice('未定位到原窗口，已为你保留该待办，请手动切回对应终端或 App。');
+        setFocusNotice('未能切换到目标会话或原窗口，已为你保留该待办，请手动切回对应会话。');
         if (focusNoticeTimerRef.current) {
           clearTimeout(focusNoticeTimerRef.current);
         }

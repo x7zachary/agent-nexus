@@ -258,6 +258,55 @@ describe('Win32Bridge PowerShell C# user32 P/Invoke worker', () => {
       });
       expect(tinyScrollerBlocked.scrollerAllowed).toBe(false);
 
+      // Regression (Bug 1): embedded webview offscreen scroller (Rect=-1486,-3826 612x2100, taller than 1432 sidebar!)
+      // MUST NEVER hijack the real Antigravity sidebar scroller (Rect=0,350 512x1432)!
+      const offscreenWebviewBlocked = await bridge.selfTestSidebarMatch({
+        winLeft: -13,
+        winTop: -13,
+        winWidth: 3226,
+        winHeight: 1930,
+        elLeft: -1486,
+        elTop: -3826,
+        elWidth: 612,
+        elHeight: 2100,
+      });
+      expect(offscreenWebviewBlocked.scrollerAllowed).toBe(false);
+
+      const scrollerPick = await bridge.selfTestScrollerPick(
+        { left: -13, top: -13, width: 3226, height: 1930 },
+        [
+          {
+            id: 'webview-offscreen',
+            left: -1486,
+            top: -3826,
+            width: 612,
+            height: 2100,
+            vScrollable: true,
+            agyLinkCount: 0,
+          },
+          {
+            id: 'left-pane-non-agy',
+            left: 0,
+            top: 200,
+            width: 512,
+            height: 1600,
+            vScrollable: true,
+            agyLinkCount: 0,
+          },
+          {
+            id: 'real-agy-sidebar',
+            left: 0,
+            top: 350,
+            width: 512,
+            height: 1432,
+            vScrollable: true,
+            agyLinkCount: 38,
+          },
+        ],
+      );
+      expect(scrollerPick.ok).toBe(true);
+      expect(scrollerPick.pickedId).toBe('real-agy-sidebar');
+
       // Focus black-box diagnostics record structured miss cleanly when no target window exists
       const missRes = await bridge.focusSessionWindow({
         provider: 'codex',

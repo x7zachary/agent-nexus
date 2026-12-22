@@ -375,7 +375,7 @@ export class Win32Bridge {
     selectionPath: string;
   }> {
     const startMs = Date.now();
-    const res = await this.callRpc({ cmd: 'focus', ...target }, 3500);
+    const res = await this.callRpc({ cmd: 'focus', ...target }, 5500);
     const focused = res.ok === true;
     const selectedItem = res.selectedItem === true;
     const matchedExe = typeof res.matchedExe === 'string' ? res.matchedExe : '';
@@ -494,6 +494,25 @@ export class Win32Bridge {
       scrollStops: Array.isArray(res.scrollStops)
         ? res.scrollStops.map((v) => Number(v)).filter((v) => Number.isFinite(v))
         : [],
+    };
+  }
+
+  public async selfTestScrollerPick(
+    winRect: { left: number; top: number; width: number; height: number },
+    candidates: Array<{
+      id: string;
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+      vScrollable: boolean;
+      agyLinkCount: number;
+    }>,
+  ): Promise<{ ok: boolean; pickedId: string }> {
+    const res = await this.callRpc({ cmd: 'selfTestScrollerPick', winRect, candidates }, 5000);
+    return {
+      ok: res.ok === true,
+      pickedId: typeof res.pickedId === 'string' ? res.pickedId : '',
     };
   }
 

@@ -39,3 +39,17 @@ export function resolveSessionJumpPlan(session: AgentSession): SessionJumpPlan {
     useWin32TabOrItemSelect: true,
   };
 }
+
+export function didSessionJumpSucceed(
+  session: AgentSession,
+  protocolOpened: boolean,
+  res: { focused: boolean; selectedItem: boolean; selectionPath?: string },
+): boolean {
+  // Antigravity Desktop handles all projects inside a single multi-conversation shell window:
+  // activating the window onto an unrelated chat without selecting the target conversation is a miss
+  // and must trigger optimistic-ack rollback so the notification is never silently swallowed.
+  if (session.provider === 'antigravity' && session.surface === 'desktop' && session.rawId) {
+    return res.focused && res.selectedItem;
+  }
+  return protocolOpened || res.focused;
+}

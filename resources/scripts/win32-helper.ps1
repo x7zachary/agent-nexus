@@ -371,10 +371,41 @@ function Test-SidebarScrollerEligible([double]$winLeft, [double]$winTop, [double
     if ([double]::IsInfinity($elTop) -or [double]::IsNaN($elTop)) { return $false }
 
     $relLeft = $elLeft - $winLeft
+    $relTop = $elTop - $winTop
     $maxRelLeft = [Math]::Max(180.0, $winWidth * 0.16)
+    $maxRelTop = $winHeight * 0.65
     $maxWidth = [Math]::Max(420.0, $winWidth * 0.42)
     $minHeight = [Math]::Max(220.0, $winHeight * 0.30)
-    return ($relLeft -ge -24.0 -and $relLeft -le $maxRelLeft -and $elWidth -ge 140.0 -and $elWidth -le $maxWidth -and $elHeight -ge $minHeight)
+    $maxHeight = $winHeight + 48.0
+    return (
+        $relLeft -ge -24.0 -and
+        $relLeft -le $maxRelLeft -and
+        $relTop -ge -24.0 -and
+        $relTop -le $maxRelTop -and
+        $elWidth -ge 140.0 -and
+        $elWidth -le $maxWidth -and
+        $elHeight -ge $minHeight -and
+        $elHeight -le $maxHeight
+    )
+}
+
+function Select-BestSidebarScrollerCandidate($winRect, $candidates) {
+    $best = $null
+    $bestScore = -1.0
+    if ($null -eq $candidates) { return $null }
+    foreach ($c in $candidates) {
+        if (-not [bool]$c.vScrollable) { continue }
+        if (-not (Test-SidebarScrollerEligible ([double]$winRect.left) ([double]$winRect.top) ([double]$winRect.width) ([double]$winRect.height) ([double]$c.left) ([double]$c.top) ([double]$c.width) ([double]$c.height))) {
+            continue
+        }
+        $linkBonus = if ([int]$c.agyLinkCount -gt 0) { 100000.0 + ([Math]::Min([int]$c.agyLinkCount, 200) * 10.0) } else { 0.0 }
+        $sc = $linkBonus + [double]$c.height
+        if ($sc -gt $bestScore) {
+            $bestScore = $sc
+            $best = $c
+        }
+    }
+    return $best
 }
 
 function Get-SidebarScrollStops([double]$origPct, [double]$viewPct) {
@@ -396,17 +427,107 @@ function Get-SidebarScrollStops([double]$origPct, [double]$viewPct) {
     return $stops.ToArray()
 }
 
-function Find-SidebarScrollContainer($root, $winRect) {
+function Find-AgyShellDocument($root) {
     if ($null -eq $root) { return $null }
+    try {
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        $queue = New-Object 'System.Collections.Generic.Queue[object]'
+        $queue.Enqueue(@{ el = $root; d = 0 })
+        $visited = 0
+        while ($queue.Count -gt 0 -and $visited -lt 64) {
+            $item = $queue.Dequeue()
+            $visited += 1
+            $el = $item.el
+            $d = [int]$item.d
+            if ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) {
+                $docName = [string]$el.Current.Name
+                if ($docName -match '(?i)(?:-\s*Antigravity$|^Antigravity$)') {
+                    return $el
+                }
+                # Never descend into embedded browser webview Documents!
+                continue
+            }
+            if ($d -lt 11) {
+                $ch = $walker.GetFirstChild($el)
+                while ($null -ne $ch) {
+                    $queue.Enqueue(@{ el = $ch; d = ($d + 1) })
+                    $ch = $walker.GetNextSibling($ch)
+                }
+            }
+        }
+    } catch {}
+    return $null
+}
+
+function Find-AgySidebarGroup($shellOrRoot, $winRect) {
+    if ($null -eq $shellOrRoot) { return $null }
+    try {
+        $sidebarCond = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Group)),
+            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Sidebar'))
+        )
+        $matches = $shellOrRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $sidebarCond)
+        if ($null -ne $matches) {
+            for ($i = 0; $i -lt $matches.Count; $i++) {
+                $cand = $matches.Item($i)
+                $r = $cand.Current.BoundingRectangle
+                if (-not [double]::IsInfinity($r.Width) -and $r.Width -gt 120.0) {
+                    if ([double]::IsInfinity($winRect.Width) -or $winRect.Width -le 0 -or (($r.Left - $winRect.Left) -ge -24.0 -and ($r.Left - $winRect.Left) -le [Math]::Max(180.0, $winRect.Width * 0.16))) {
+                        return $cand
+                    }
+                }
+            }
+        }
+    } catch {}
+    return $null
+}
+
+function Expand-CollapsedSidebarSections($sidebarScope) {
+    $expandedCount = 0
+    if ($null -eq $sidebarScope) { return 0 }
+    try {
+        $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Button
+        )
+        $btns = $sidebarScope.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+        if ($null -ne $btns) {
+            for ($i = 0; $i -lt $btns.Count; $i++) {
+                $b = $btns.Item($i)
+                $nm = ([string]$b.Current.Name).Trim()
+                if ($nm -in @('Running', 'Idle', 'Pinned')) {
+                    $ep = $null
+                    if ($b.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$ep)) {
+                        if ($ep.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+                            try {
+                                $ep.Expand()
+                                $expandedCount += 1
+                            } catch {}
+                        }
+                    }
+                }
+            }
+        }
+    } catch {}
+    return $expandedCount
+}
+
+function Find-SidebarScrollContainer($searchScope, $winRect) {
+    if ($null -eq $searchScope) { return $null }
     try {
         $scrollCond = New-Object System.Windows.Automation.PropertyCondition(
             [System.Windows.Automation.AutomationElement]::IsScrollPatternAvailableProperty,
             $true
         )
-        $scrollers = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $scrollCond)
+        $scrollers = $searchScope.FindAll([System.Windows.Automation.TreeScope]::Descendants, $scrollCond)
         if ($null -eq $scrollers) { return $null }
-        $best = $null
-        $bestHeight = 0.0
+        $winBox = @{
+            left = [double]$winRect.Left
+            top = [double]$winRect.Top
+            width = [double]$winRect.Width
+            height = [double]$winRect.Height
+        }
+        $cands = New-Object System.Collections.ArrayList
         for ($i = 0; $i -lt $scrollers.Count; $i++) {
             $s = $scrollers.Item($i)
             $sp = $null
@@ -417,14 +538,25 @@ function Find-SidebarScrollContainer($root, $winRect) {
                 continue
             }
             $r = $s.Current.BoundingRectangle
-            if (Test-SidebarScrollerEligible $winRect.Left $winRect.Top $winRect.Width $winRect.Height $r.Left $r.Top $r.Width $r.Height) {
-                if ($r.Height -gt $bestHeight) {
-                    $bestHeight = [double]$r.Height
-                    $best = $s
-                }
+            if (-not (Test-SidebarScrollerEligible $winBox.left $winBox.top $winBox.width $winBox.height $r.Left $r.Top $r.Width $r.Height)) {
+                continue
             }
+            $linkProbe = Find-AgyLinkInScope $s '__probe_count_only__'
+            [void]$cands.Add(@{
+                el = $s
+                left = [double]$r.Left
+                top = [double]$r.Top
+                width = [double]$r.Width
+                height = [double]$r.Height
+                vScrollable = $true
+                agyLinkCount = [int]$linkProbe.agyLinkCount
+            })
         }
-        return $best
+        $picked = Select-BestSidebarScrollerCandidate $winBox $cands
+        if ($null -ne $picked) {
+            return $picked.el
+        }
+        return $null
     } catch {
         return $null
     }
@@ -541,38 +673,62 @@ function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$t
         $winRect = $root.Current.BoundingRectangle
         $hasWinRect = (-not [double]::IsInfinity($winRect.Width) -and -not [double]::IsNaN($winRect.Width) -and $winRect.Width -gt 0)
 
-        # Antigravity Desktop exact conversation-ID match: current DOM -> uncollapse / virtualized sidebar scroll sweep -> top tab bar
+        # Antigravity Desktop exact conversation-ID match: scoped shell/Sidebar fast path -> uncollapse sidebar/sections -> virtualized sidebar scroll sweep -> top tab bar
+        $agyShellScope = $null
+        $agySidebarScope = $null
+        if ($provider -eq 'antigravity') {
+            $agyShellScope = Find-AgyShellDocument $root
+            $baseScope = if ($null -ne $agyShellScope) { $agyShellScope } else { $root }
+            $agySidebarScope = Find-AgySidebarGroup $baseScope $winRect
+        }
+
         if ($provider -eq 'antigravity' -and $rawId) {
-            # Pass 1: fast path in current DOM
-            $pass1 = Find-AgyLinkInScope $root $rawId
+            $baseScope = if ($null -ne $agyShellScope) { $agyShellScope } else { $root }
+            $fastScope = if ($null -ne $agySidebarScope) { $agySidebarScope } else { $baseScope }
+
+            # Pass 1: fast path inside scoped Sidebar (avoids scanning thousands of embedded webview nodes!)
+            $pass1 = Find-AgyLinkInScope $fastScope $rawId
             if ($null -ne $pass1.element) {
                 $ok = [bool](Invoke-UiaElement $pass1.element)
                 return @{ selected = $ok; selectionPath = if ($ok) { 'agy_raw_id' } else { 'none' } }
             }
 
-            # Pass 2: collapsed sidebar auto-open + virtualized sidebar scroll sweep
+            # Pass 2: collapsed sidebar auto-open + collapsed section auto-expand + virtualized sidebar scroll sweep
             if ($hasWinRect) {
-                $scroller = Find-SidebarScrollContainer $root $winRect
-                if ($null -eq $scroller -and [int]$pass1.agyLinkCount -eq 0) {
+                if ($null -eq $agySidebarScope -and [int]$pass1.agyLinkCount -eq 0) {
                     try {
                         $toggleCond = New-Object System.Windows.Automation.AndCondition(
                             (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
                             (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Toggle Sidebar'))
                         )
-                        $toggleBtns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $toggleCond)
+                        $toggleBtns = $baseScope.FindAll([System.Windows.Automation.TreeScope]::Descendants, $toggleCond)
                         if ($null -ne $toggleBtns) {
                             for ($i = 0; $i -lt $toggleBtns.Count; $i++) {
                                 $tb = $toggleBtns.Item($i)
                                 $tr = $tb.Current.BoundingRectangle
                                 if (($tr.Left - $winRect.Left) -lt 300.0 -and ($tr.Top - $winRect.Top) -lt 120.0) {
-                                    if ([bool](Invoke-UiaElement $tb)) {
-                                        Start-Sleep -Milliseconds 100
-                                        $uncollapseHit = Find-AgyLinkInScope $root $rawId
+                                    $toggled = $false
+                                    $ep = $null
+                                    if ($tb.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$ep)) {
+                                        if ($ep.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+                                            try {
+                                                $ep.Expand()
+                                                $toggled = $true
+                                            } catch {}
+                                        }
+                                    }
+                                    if (-not $toggled) {
+                                        $toggled = [bool](Invoke-UiaElement $tb)
+                                    }
+                                    if ($toggled) {
+                                        Start-Sleep -Milliseconds 110
+                                        $agySidebarScope = Find-AgySidebarGroup $baseScope $winRect
+                                        $fastScope = if ($null -ne $agySidebarScope) { $agySidebarScope } else { $baseScope }
+                                        $uncollapseHit = Find-AgyLinkInScope $fastScope $rawId
                                         if ($null -ne $uncollapseHit.element) {
                                             $ok = [bool](Invoke-UiaElement $uncollapseHit.element)
                                             return @{ selected = $ok; selectionPath = if ($ok) { 'agy_raw_id_uncollapse' } else { 'none' } }
                                         }
-                                        $scroller = Find-SidebarScrollContainer $root $winRect
                                     }
                                     break
                                 }
@@ -581,6 +737,20 @@ function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$t
                     } catch {}
                 }
 
+                # Auto-expand collapsed Running / Idle / Pinned section headers inside Sidebar
+                if ((Expand-CollapsedSidebarSections $fastScope) -gt 0) {
+                    Start-Sleep -Milliseconds 80
+                    $secHit = Find-AgyLinkInScope $fastScope $rawId
+                    if ($null -ne $secHit.element) {
+                        $ok = [bool](Invoke-UiaElement $secHit.element)
+                        return @{ selected = $ok; selectionPath = if ($ok) { 'agy_raw_id_section_expand' } else { 'none' } }
+                    }
+                }
+
+                $scroller = Find-SidebarScrollContainer $fastScope $winRect
+                if ($null -eq $scroller -and $fastScope -ne $baseScope) {
+                    $scroller = Find-SidebarScrollContainer $baseScope $winRect
+                }
                 if ($null -ne $scroller) {
                     $sp = $null
                     if ($scroller.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$sp)) {
@@ -591,7 +761,8 @@ function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$t
                         foreach ($pct in $stops) {
                             try {
                                 $sp.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, [double]$pct)
-                                Start-Sleep -Milliseconds 55
+                                Start-Sleep -Milliseconds 60
+                                [void](Expand-CollapsedSidebarSections $scroller)
                                 $hit = Find-AgyLinkInScope $scroller $rawId
                                 if ($null -ne $hit.element) {
                                     $ok = [bool](Invoke-UiaElement $hit.element)
@@ -613,7 +784,7 @@ function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$t
                         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
                         [System.Windows.Automation.ControlType]::Button
                     )
-                    $btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+                    $btns = $baseScope.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
                     $expectedTabName = "Conversation: $targetTitle"
                     if ($null -ne $btns) {
                         for ($i = 0; $i -lt $btns.Count; $i++) {
@@ -635,6 +806,13 @@ function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$t
         if (-not $targetTitle) {
             return @{ selected = $false; selectionPath = 'none' }
         }
+        $titleSearchScope = if ($null -ne $agySidebarScope) {
+            $agySidebarScope
+        } elseif ($null -ne $agyShellScope) {
+            $agyShellScope
+        } else {
+            $root
+        }
         $orCond = New-Object System.Windows.Automation.OrCondition(
             (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
             (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)),
@@ -642,7 +820,7 @@ function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$t
             (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Hyperlink)),
             (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem))
         )
-        $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $orCond)
+        $nodes = $titleSearchScope.FindAll([System.Windows.Automation.TreeScope]::Descendants, $orCond)
         if ($null -eq $nodes) {
             return @{ selected = $false; selectionPath = 'none' }
         }
@@ -982,6 +1160,37 @@ function Focus-TargetWindow($req) {
         $selRes = Select-AppConversationItem $bestWin.Handle $bestWin.Title $uiaTargetTitle $proj $rawId $provider
         $selectedItem = [bool]$selRes.selected
         $selectionPath = [string]$selRes.selectionPath
+
+        # Multi-window Desktop fallback: if multiple Antigravity/Claude/Codex windows are open and the first window did not contain this conversation, try remaining eligible windows!
+        if (-not $selectedItem -and $candidates.Count -gt 1) {
+            foreach ($altWin in $candidates) {
+                if ($altWin.Handle -eq $bestWin.Handle) { continue }
+                $altExe = ([string]$altWin.ExeName).ToLowerInvariant()
+                $altTitle = [string]$altWin.Title
+                if ($altExe -eq 'agent nexus' -or $altTitle -match 'Agent Nexus') { continue }
+                $altPid = [uint32]$altWin.Pid
+                $isAnc = ($null -ne $ancestors -and $ancestors.Contains($altPid))
+                $isCli = ($null -ne $cliHostPids -and $cliHostPids.Contains($altPid))
+                if (-not (Test-WindowHostEligible $surface $provider $altExe $altTitle $isAnc $isCli)) {
+                    continue
+                }
+                $altSel = Select-AppConversationItem $altWin.Handle $altTitle $uiaTargetTitle $proj $rawId $provider
+                if ([bool]$altSel.selected) {
+                    $bestWin = $altWin
+                    $bestExe = $altExe
+                    if (-not $selectOnly) {
+                        $wasAltIconic = [NexusWin32]::IsIconic($altWin.Handle)
+                        $focused = [NexusWin32]::ForceActivate($altWin.Handle)
+                        if ($wasAltIconic) {
+                            Start-Sleep -Milliseconds 80
+                        }
+                    }
+                    $selectedItem = $true
+                    $selectionPath = [string]$altSel.selectionPath
+                    break
+                }
+            }
+        }
     }
 
     $bestTitleShort = [string]$bestWin.Title
@@ -1079,6 +1288,31 @@ while ($true) {
                 $oPct = if ($null -ne $req.origPct) { [double]$req.origPct } else { 0.0 }
                 $vPct = if ($null -ne $req.viewPct) { [double]$req.viewPct } else { 40.0 }
                 $resp.scrollStops = @(Get-SidebarScrollStops $oPct $vPct)
+            }
+            'selfTestScrollerPick' {
+                $winBox = @{
+                    left = [double]$req.winRect.left
+                    top = [double]$req.winRect.top
+                    width = [double]$req.winRect.width
+                    height = [double]$req.winRect.height
+                }
+                $cands = New-Object System.Collections.ArrayList
+                if ($null -ne $req.candidates) {
+                    foreach ($c in $req.candidates) {
+                        [void]$cands.Add(@{
+                            id = [string]$c.id
+                            left = [double]$c.left
+                            top = [double]$c.top
+                            width = [double]$c.width
+                            height = [double]$c.height
+                            vScrollable = [bool]$c.vScrollable
+                            agyLinkCount = [int]$c.agyLinkCount
+                        })
+                    }
+                }
+                $picked = Select-BestSidebarScrollerCandidate $winBox $cands
+                $resp.ok = $true
+                $resp.pickedId = if ($null -ne $picked) { [string]$picked.id } else { '' }
             }
             'createShortcut' {
                 $ws = New-Object -ComObject WScript.Shell
