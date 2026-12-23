@@ -7,6 +7,7 @@ import {
   type HudDragPhase,
   type NexusSettings,
 } from '../../shared/types';
+import { getHudQuotaReadings } from '../../shared/hudQuota';
 import { resolveUnpackedPath } from '../core/resourcePaths';
 
 export const HUD_WIDTH = 356;
@@ -45,23 +46,7 @@ export function resolveHudAutoExpandState(input: {
 }
 
 export function computeHudSnapshotSignature(snapshot: DashboardSnapshot): string {
-  const { counts, settings, deckVisible, hudAutoExpanded, sessions, quotas } = snapshot;
-  let minActiveQuotaPct: number | undefined;
-  if (quotas) {
-    for (const s of sessions) {
-      if (s.phase !== 'RUNNING' && s.phase !== 'WAITING_ACTION') continue;
-      const q = quotas[s.provider];
-      if (!q) continue;
-      for (const w of [q.fiveHour, q.weekly]) {
-        if (w && w.remainingPct < 15) {
-          minActiveQuotaPct =
-            minActiveQuotaPct === undefined
-              ? w.remainingPct
-              : Math.min(minActiveQuotaPct, w.remainingPct);
-        }
-      }
-    }
-  }
+  const { counts, settings, deckVisible, hudAutoExpanded, sessions } = snapshot;
   const topUrgent = settings.dndEnabled
     ? []
     : sessions
@@ -82,7 +67,7 @@ export function computeHudSnapshotSignature(snapshot: DashboardSnapshot): string
     settings,
     deckVisible: Boolean(deckVisible),
     hudAutoExpanded: Boolean(hudAutoExpanded),
-    minActiveQuotaPct: minActiveQuotaPct ?? null,
+    quotaReadings: getHudQuotaReadings(snapshot),
     topUrgent,
   });
 }

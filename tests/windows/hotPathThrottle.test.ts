@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_NEXUS_SETTINGS,
+  DEFAULT_PROVIDER_QUOTAS,
   type AgentSession,
   type DashboardSnapshot,
 } from '../../src/shared/types';
@@ -236,6 +237,25 @@ describe('P0-3 hot-path throttling & tray DND fix', () => {
       makeSnapshot({ sessions: [{ ...waiting, snoozedUntilMs: 5000 }], counts }),
     );
     expect(folded).not.toBe(open);
+  });
+
+  it('refreshes the HUD when what a tool in use has left changes, even while plenty is left', () => {
+    const running = { provider: 'claude', phase: 'RUNNING' } as AgentSession;
+    const signatureAt = (remainingPct: number) =>
+      computeHudSnapshotSignature(
+        makeSnapshot({
+          sessions: [running],
+          quotas: {
+            ...DEFAULT_PROVIDER_QUOTAS,
+            claude: {
+              provider: 'claude',
+              status: 'ok',
+              weekly: { key: 'weekly', label: '周', remainingPct },
+            },
+          },
+        }),
+      );
+    expect(signatureAt(35)).not.toBe(signatureAt(36));
   });
 
   it('WindowManager deduplicates identical snapshots and skips broadcasts to hidden Deck until shown', () => {

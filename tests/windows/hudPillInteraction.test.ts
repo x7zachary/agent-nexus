@@ -197,7 +197,7 @@ describe('HudPillView minimize button, bidirectional Deck toggle & mini-orb poin
     expect(miniHtml).not.toContain('h-[44px]');
   });
 
-  it('applies compact typography and button sizing when both lowActiveQuotaPct and dndEnabled are active so 356px capsule does not overflow', () => {
+  it('applies compact typography and button sizing when dndEnabled is active so 356px capsule does not overflow', () => {
     const crowdedSnapshot = makeSnapshot({
       settings: { ...DEFAULT_NEXUS_SETTINGS, dndEnabled: true },
       counts: { waiting: 12, review: 8, running: 5, idle: 0 },
@@ -222,7 +222,7 @@ describe('HudPillView minimize button, bidirectional Deck toggle & mini-orb poin
       }),
     );
 
-    expect(html).toContain('额度 9%');
+    expect(html).toContain('aria-label="AGY 5h 额度剩余 9%"');
     expect(html).toContain('text-[0.75rem]');
     expect(html).toContain('w-6 h-6');
   });

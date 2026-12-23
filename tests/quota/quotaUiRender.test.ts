@@ -157,7 +157,7 @@ describe('QuotaStrip, CommandDeckView, HudPillView, and SessionCard context load
     expect(coralHtml).toContain('/compact');
   });
 
-  it('shows HudPillView low-quota warning ONLY when an active RUNNING or WAITING_ACTION provider drops below 15%', () => {
+  it('shows the HudPillView quota line only for a provider with a RUNNING or WAITING_ACTION session', () => {
     const lowClaudeQuotas: ProviderQuotasMap = {
       ...DEFAULT_PROVIDER_QUOTAS,
       claude: {
@@ -190,10 +190,10 @@ describe('QuotaStrip, CommandDeckView, HudPillView, and SessionCard context load
         onOpenDeck: () => {},
       }),
     );
-    expect(quietHud).not.toContain('额度 9%');
+    expect(quietHud).not.toContain('9%');
     expect(quietHud).toContain('>Nexus<');
 
-    // 2. Claude has an active RUNNING session -> HUD surfaces 额度 9% warning & compacts wordmark + whitespace-nowrap so 356px capsule never wraps
+    // 2. Claude has an active RUNNING session -> HUD names the tool and window, on its own line so the 356px capsule keeps its layout
     const activeSnap: DashboardSnapshot = {
       ...idleSnap,
       sessions: [makeSession({ phase: 'RUNNING', provider: 'claude' })],
@@ -208,9 +208,9 @@ describe('QuotaStrip, CommandDeckView, HudPillView, and SessionCard context load
         onOpenDeck: () => {},
       }),
     );
-    expect(alertHud).toContain('额度 9%');
+    expect(alertHud).toContain('aria-label="Claude 5h 额度剩余 9%"');
     expect(alertHud).toContain('whitespace-nowrap');
-    expect(alertHud).not.toContain('>Nexus<');
+    expect(alertHud).toContain('>Nexus<');
 
     // PAYG / Team Antigravity quota displays summaryLabel instead of unavailable hint
     const paygHtml = renderToStaticMarkup(

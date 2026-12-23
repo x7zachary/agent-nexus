@@ -7,6 +7,7 @@ import {
   type ProviderQuotasMap,
   type QuotaWindow,
 } from '../../shared/types';
+import { SHORT_PROVIDER_LABELS, STALE_READING_MS, formatDataAge } from '../../shared/hudQuota';
 
 export function formatContextTokens(tokens: number): string {
   const safe = Math.max(0, Math.round(tokens));
@@ -34,24 +35,6 @@ export function formatResetCountdown(resetsAtMs: number, nowMs: number): string 
   const remHours = totalHours % 24;
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
 }
-
-/** Readings only change while a tool is in use, so older ones need to say when they were taken. */
-const STALE_READING_MS = 30 * 60_000;
-
-export function formatDataAge(ageMs: number): string {
-  const mins = Math.max(0, Math.floor(ageMs / 60_000));
-  if (mins < 60) {
-    return `${mins} 分钟前`;
-  }
-  const hours = Math.floor(mins / 60);
-  return hours < 24 ? `${hours} 小时前` : `${Math.floor(hours / 24)} 天前`;
-}
-
-const SHORT_PROVIDER_LABELS: Record<ProviderKind, string> = {
-  antigravity: 'AGY',
-  claude: 'Claude',
-  codex: 'Codex',
-};
 
 const UNAVAILABLE_HINTS: Record<ProviderKind, string> = {
   antigravity: '待刷新',

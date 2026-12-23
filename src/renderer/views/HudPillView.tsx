@@ -20,6 +20,7 @@ import {
   type ProviderKind,
   type SurfaceKind,
 } from '../../shared/types';
+import { SHORT_PROVIDER_LABELS, getHudQuotaReadings } from '../../shared/hudQuota';
 import { stripPermissionPrefix } from '../../shared/toolRequest';
 import { NeuralOrb, type OrbMood } from '../components/NeuralOrb';
 import { describeBackgroundWork } from '../components/SessionCard';
@@ -36,6 +37,12 @@ const SURFACE_SUFFIXES: Record<SurfaceKind, string> = {
   terminal: ' 终端',
   ide: ' IDE',
 };
+
+function quotaToneClass(pct: number, isStale: boolean): string {
+  if (pct < 15) return 'font-semibold text-[#fb7185]';
+  if (pct < 30) return 'font-medium text-[#fbbf24]';
+  return isStale ? '' : 'text-[#f3f5f8]';
+}
 
 export const HUD_DRAG_THRESHOLD_PX = 5;
 
@@ -180,26 +187,10 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
     .map(({ count, noun }) => `+${count} 项${noun}`)
     .join(' ');
 
-  const lowActiveQuotaPct = (() => {
-    if (!snapshot.quotas) return undefined;
-    let minPct: number | undefined;
-    for (const s of sessions) {
-      if (s.phase !== 'RUNNING' && s.phase !== 'WAITING_ACTION') continue;
-      const q = snapshot.quotas[s.provider];
-      if (!q) continue;
-      for (const w of [q.fiveHour, q.weekly]) {
-        if (w && w.remainingPct < 15) {
-          minPct = minPct === undefined ? w.remainingPct : Math.min(minPct, w.remainingPct);
-        }
-      }
-    }
-    return minPct;
-  })();
+  const quotaReadings = getHudQuotaReadings(snapshot);
 
   const compactBrand =
-    lowActiveQuotaPct !== undefined ||
-    settings.dndEnabled ||
-    counts.waiting + counts.review + counts.running >= 10;
+    settings.dndEnabled || counts.waiting + counts.review + counts.running >= 10;
 
   useEffect(() => {
     if (isMinimized) {
@@ -434,6 +425,26 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
           </div>
         )}
 
+        {/* What each tool in use has left, on its own line because the capsule has no room for it */}
+        {quotaReadings.length > 0 && (
+          <div className="app-drag flex items-center justify-between gap-2 px-3 h-[26px] border-b border-white/[0.06] text-[0.75rem] tabular-nums whitespace-nowrap">
+            {quotaReadings.map(({ provider, label, remainingPct, ageText }) => (
+              <span
+                key={provider}
+                role="img"
+                aria-label={`${SHORT_PROVIDER_LABELS[provider]} ${label} 额度剩余 ${remainingPct}%${ageText ? `（${ageText}）` : ''}`}
+                className="text-[#98a6ba]"
+              >
+                {SHORT_PROVIDER_LABELS[provider]}{' '}
+                <span className={quotaToneClass(remainingPct, Boolean(ageText))}>
+                  {label} {remainingPct}%
+                </span>
+                {ageText && ` ${ageText.replace(' ', '')}`}
+              </span>
+            ))}
+          </div>
+        )}
+
         {/* Bottom compact draggable capsule strip */}
         <div
           className={
@@ -479,9 +490,6 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
             >
               运行 {counts.running}
             </span>
-            {lowActiveQuotaPct !== undefined && (
-              <span className="font-semibold text-[#fb7185]">额度 {lowActiveQuotaPct}%</span>
-            )}
             {settings.dndEnabled && (
               <BellOff className="w-3.5 h-3.5 shrink-0 text-[#98a6ba]" aria-label="勿扰已开启" />
             )}

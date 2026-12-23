@@ -2,7 +2,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { normalizeQuotaForNow } from '../../src/main/quota/quotaTracker';
-import { QuotaStrip, formatDataAge } from '../../src/renderer/components/QuotaStrip';
+import { QuotaStrip } from '../../src/renderer/components/QuotaStrip';
+import { formatDataAge } from '../../src/shared/hudQuota';
 import { DEFAULT_PROVIDER_QUOTAS, type ProviderQuota } from '../../src/shared/types';
 
 const NOW = 1_800_000_000_000;
