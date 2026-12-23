@@ -37,6 +37,12 @@ function sortLongestWaitingFirst(a: AgentSession, b: AgentSession): number {
   return aSince - bSince;
 }
 
+/** Running sessions report progress all the time, so order them by something that holds still. */
+export function compareByTurnStart(a: AgentSession, b: AgentSession): number {
+  const diff = (a.turnStartedAtMs ?? a.startedAtMs) - (b.turnStartedAtMs ?? b.startedAtMs);
+  return diff || a.id.localeCompare(b.id);
+}
+
 const PROVIDER_DISPLAY_NAMES: Record<ProviderKind, string> = {
   antigravity: 'Antigravity',
   claude: 'Claude',
@@ -70,6 +76,10 @@ export function buildQuickJumpList(
   return [...waiting, ...review, ...(includeRunning ? running : [])].slice(0, 9);
 }
 
+function compareWithinPhase(a: AgentSession, b: AgentSession): number {
+  return a.phase === 'RUNNING' ? compareByTurnStart(a, b) : sortLongestWaitingFirst(a, b);
+}
+
 export function groupSessionsByProject(
   sessions: AgentSession[],
 ): Array<{ projectName: string; sessions: AgentSession[] }> {
@@ -88,10 +98,7 @@ export function groupSessionsByProject(
       list.sort((a, b) => {
         const prioDiff = PHASE_PRIORITY[a.phase] - PHASE_PRIORITY[b.phase];
         if (prioDiff !== 0) return prioDiff;
-        if (a.phase === 'WAITING_ACTION' || a.phase === 'READY_REVIEW') {
-          return sortLongestWaitingFirst(a, b);
-        }
-        return b.updatedAtMs - a.updatedAtMs;
+        return compareWithinPhase(a, b);
       });
       return { projectName, sessions: list };
     })
@@ -100,7 +107,7 @@ export function groupSessionsByProject(
       const topB = b.sessions[0];
       const prioDiff = PHASE_PRIORITY[topA.phase] - PHASE_PRIORITY[topB.phase];
       if (prioDiff !== 0) return prioDiff;
-      return sortLongestWaitingFirst(topA, topB);
+      return compareWithinPhase(topA, topB);
     });
 }
 
@@ -245,7 +252,10 @@ export const CommandDeckView: React.FC<CommandDeckViewProps> = ({
     () => filtered.filter((s) => s.phase === 'READY_REVIEW').sort(sortLongestWaitingFirst),
     [filtered],
   );
-  const runningList = useMemo(() => filtered.filter((s) => s.phase === 'RUNNING'), [filtered]);
+  const runningList = useMemo(
+    () => filtered.filter((s) => s.phase === 'RUNNING').sort(compareByTurnStart),
+    [filtered],
+  );
   const idleList = useMemo(
     () => filtered.filter((s) => s.phase === 'IDLE').slice(0, 24),
     [filtered],
@@ -605,7 +615,7 @@ export const CommandDeckView: React.FC<CommandDeckViewProps> = ({
             <span>按项目分组</span>
           </button>
 
-          {counts.waiting + counts.review > 0 && (
+          {counts.review > 0 && (
             <button
               type="button"
               onClick={onAcknowledgeAll}
@@ -669,7 +679,7 @@ export const CommandDeckView: React.FC<CommandDeckViewProps> = ({
               当前没有阻塞或待查看的活跃任务
             </h2>
             <p className="m-0 mt-1.5 text-[0.9375rem] text-[#98a6ba] max-w-[52ch]">
-              你可以在任意终端或桌面 App 照常并行开展工作，一旦出现权限询问、选项确认或执行完成，右上角灵动岛与本面板会第一时间提醒你。
+              你可以在任意终端或桌面 App 照常并行开展工作，一旦出现权限询问、选项确认或执行完成，悬浮灵动岛与本面板会第一时间提醒你。
             </p>
           </section>
         )}

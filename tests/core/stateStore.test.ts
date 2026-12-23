@@ -624,6 +624,8 @@ describe('StateStore cold-start anti-thundering-herd and 4-phase transitions', (
     expect(waitAlert).not.toBeNull();
     expect(store.getSessionById('claude:c-instant-wait')?.phase).toBe('WAITING_ACTION');
 
+    expect(store.isSettlingReview('claude:c-instant-wait')).toBe(false);
+
     // 2. Step 1 starts RUNNING, then fires Stop hook at t0 + 1000 while a queued follow-up message resumes RUNNING at t0 + 1600
     store.ingestHookEvent({
       provider: 'antigravity',
@@ -641,6 +643,7 @@ describe('StateStore cold-start anti-thundering-herd and 4-phase transitions', (
     expect(prematureHookAlert).toBeNull();
     expect(store.getSessionById('antigravity:agy-queued')?.phase).toBe('RUNNING');
     expect(store.hasPendingReadyReviews()).toBe(true);
+    expect(store.isSettlingReview('antigravity:agy-queued')).toBe(true);
 
     // Queued message dequeues 600ms later -> PreInvocation / poll sees RUNNING -> cancels pending settle!
     store.ingestHookEvent({

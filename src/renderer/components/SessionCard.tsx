@@ -11,6 +11,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import React from 'react';
+import { formatToolName } from '../../shared/toolRequest';
 import type { AgentSession, ProviderKind, SurfaceKind, WaitReasonKind } from '../../shared/types';
 import { formatContextTokens } from './QuotaStrip';
 
@@ -48,6 +49,31 @@ export function formatRelativeElapsed(targetMs: number, nowMs: number): string {
   return `${hours}h ${remMins}m`;
 }
 
+export function describeBackgroundWork(taskCount: number | undefined): string | undefined {
+  if (!taskCount) {
+    return undefined;
+  }
+  return taskCount === 1 ? '后台仍在跑' : `${taskCount} 个后台任务仍在跑`;
+}
+
+/** Shorter titles than this can open a preview by coincidence. */
+const MIN_REPEATED_LENGTH = 8;
+
+function toComparable(text: string): string {
+  return text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '');
+}
+
+/** Sessions without a title of their own borrow the project name or the first prompt. */
+function addsInformation(title: string, projectName: string, previewText: string): boolean {
+  const own = toComparable(title);
+  const preview = toComparable(previewText);
+  return (
+    own !== toComparable(projectName) &&
+    own !== preview &&
+    !(own.length >= MIN_REPEATED_LENGTH && preview.startsWith(own))
+  );
+}
+
 function SurfaceIcon({ surface }: { surface: SurfaceKind }) {
   if (surface === 'desktop') {
     return <AppWindow className="w-4 h-4 shrink-0 text-[#98a6ba]" aria-hidden="true" />;
@@ -77,33 +103,51 @@ export const SessionCard: React.FC<SessionCardProps> = ({
   const isReview = session.phase === 'READY_REVIEW';
   const isRunning = session.phase === 'RUNNING';
 
+  const backgroundText = describeBackgroundWork(session.backgroundTaskCount);
   const statusText = isWaiting
-    ? session.waitReason
-      ? WAIT_REASON_LABELS[session.waitReason]
-      : '等待你确认'
+    ? session.snoozedUntilMs !== undefined
+      ? '已跳转，仍在等你'
+      : session.waitReason
+        ? WAIT_REASON_LABELS[session.waitReason]
+        : '等待你确认'
     : isReview
-      ? '已完成，待看结果'
+      ? backgroundText
+        ? `本轮已停，${backgroundText}`
+        : '已完成，待看结果'
       : isRunning
-        ? session.activeTool
-          ? `正在执行 ${session.activeTool}`
-          : '正在思考与生成'
+        ? backgroundText ??
+          (session.activeTool
+            ? `正在执行 ${formatToolName(session.activeTool)}`
+            : '正在思考与生成')
         : '已处理';
 
   const timerBaseMs =
     isWaiting || isReview
       ? session.unreadSinceMs || session.updatedAtMs
       : isRunning
-        ? session.startedAtMs
+        ? session.turnStartedAtMs ?? session.startedAtMs
         : session.updatedAtMs;
+
+  const previewText = isWaiting ? '' : session.previewText;
+  const showTitle = addsInformation(session.title, session.projectName, previewText);
 
   return (
     <article className="session-surface flex flex-col gap-3" data-phase={session.phase}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 text-[0.8125rem] text-[#98a6ba]">
+          <h3 className="m-0 text-[1.0625rem] font-semibold leading-snug text-[#f3f5f8] truncate">
+            <button
+              type="button"
+              onClick={() => onFocusWindow(session.id)}
+              className="text-left hover:text-[#38bdf8] truncate max-w-full bg-transparent border-0 p-0 font-semibold"
+              title="点击直接跳转至该任务窗口"
+            >
+              {session.projectName}
+            </button>
+          </h3>
+
+          <div className="mt-1 flex items-center gap-2 text-[0.8125rem] text-[#98a6ba] whitespace-nowrap overflow-hidden">
             <SurfaceIcon surface={session.surface} />
-            <span className="font-medium text-[#f3f5f8]">{session.projectName}</span>
-            <span aria-hidden="true">·</span>
             <span>
               {PROVIDER_NAMES[session.provider]} {SURFACE_NAMES[session.surface]}
             </span>
@@ -140,49 +184,42 @@ export const SessionCard: React.FC<SessionCardProps> = ({
               </>
             )}
           </div>
-
-          <h3 className="mt-1 text-[1.0625rem] font-semibold leading-snug text-[#f3f5f8] truncate">
-            <button
-              type="button"
-              onClick={() => onFocusWindow(session.id)}
-              className="text-left hover:text-[#38bdf8] truncate max-w-full bg-transparent border-0 p-0 font-semibold"
-              title="点击直接跳转至该任务窗口"
-            >
-              {session.title}
-            </button>
-          </h3>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 text-[0.8125rem]">
+        <div className="flex items-center gap-2 min-w-0 max-w-[55%] text-[0.8125rem] whitespace-nowrap">
           {isWaiting && (
-            <span className="inline-flex items-center gap-1.5 font-medium text-[#fbbf24]">
-              <AlertTriangle className="w-4 h-4" aria-hidden="true" />
-              <span>{statusText}</span>
+            <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-[#fbbf24]">
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">{statusText}</span>
             </span>
           )}
           {isReview && (
-            <span className="inline-flex items-center gap-1.5 font-medium text-[#34d399]">
-              <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-              <span>{statusText}</span>
+            <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-[#34d399]">
+              <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">{statusText}</span>
             </span>
           )}
           {isRunning && (
-            <span className="inline-flex items-center gap-1.5 font-medium text-[#38bdf8]">
-              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              <span>{statusText}</span>
+            <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-[#38bdf8]">
+              <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
+              <span className="truncate">{statusText}</span>
             </span>
           )}
           {session.phase === 'IDLE' && (
-            <span className="inline-flex items-center gap-1.5 text-[#98a6ba]">
-              <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{statusText}</span>
+            <span className="inline-flex items-center gap-1.5 min-w-0 text-[#98a6ba]">
+              <Cpu className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{statusText}</span>
             </span>
           )}
-          <span className="font-code text-[#98a6ba] pl-1">
+          <span className="font-code shrink-0 text-[#98a6ba] pl-1">
             {formatRelativeElapsed(timerBaseMs, nowMs)}
           </span>
         </div>
       </div>
+
+      {showTitle && (
+        <p className="m-0 text-[0.9375rem] leading-snug text-[#c9d3e0] truncate">{session.title}</p>
+      )}
 
       {isWaiting && session.pendingActionText && (
         <div className="pl-3 py-2 pr-3 bg-white/[0.038] border-l-2 border-[#f59e0b] rounded-r-lg">
@@ -192,13 +229,13 @@ export const SessionCard: React.FC<SessionCardProps> = ({
         </div>
       )}
 
-      {!isWaiting && session.previewText && (
+      {previewText && (
         <p className="m-0 text-[0.9375rem] leading-relaxed text-[#98a6ba] line-clamp-2">
-          {session.previewText}
+          {previewText}
         </p>
       )}
 
-      <div className="flex items-center justify-between gap-3 pt-1">
+      <div className="mt-auto flex items-center justify-between gap-3 pt-1">
         <span className="font-code text-[0.8125rem] text-[#98a6ba] truncate max-w-[55%]">
           {session.cwd || PROVIDER_NAMES[session.provider]}
         </span>

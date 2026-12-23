@@ -325,6 +325,56 @@ describe('Win32Bridge PowerShell C# user32 P/Invoke worker', () => {
     }
   });
 
+  it('reads the visible conversation ID from the app page address and tells one sidebar row from several', async () => {
+    const scriptPath = path.resolve(__dirname, '../../resources/scripts/win32-helper.ps1');
+    const bridge = new Win32Bridge(scriptPath);
+    const id = 'local_11111111-1111-4111-8111-111111111111';
+    const lookup = async (provider: 'claude' | 'antigravity', url: string) =>
+      (await bridge.selfTestConversationLookup({ provider, url })).conversationId;
+    try {
+      expect(await lookup('claude', `https://claude.ai/epitaxy/${id}`)).toBe(id);
+      expect(await lookup('claude', `https://claude.ai/epitaxy/${id}?panel=diff#top`)).toBe(id);
+      // Readable, but not showing a session
+      expect(await lookup('claude', 'https://claude.ai/epitaxy')).toBe('none');
+      // Pages opened in the embedded browser are not the app itself
+      expect(await lookup('claude', `https://example.com/?next=https://claude.ai/epitaxy/${id}`)).toBe('');
+      expect(await lookup('claude', `http://localhost:5173/${id}`)).toBe('');
+
+      // Antigravity keeps several conversations open side by side and marks the focused one
+      expect(
+        await lookup('antigravity', 'http://127.0.0.1:7843/c/aaa-1%2Bbbb-2?project=p&focused=bbb-2&tab=x'),
+      ).toBe('bbb-2');
+      expect(await lookup('antigravity', 'http://127.0.0.1:7843/c/aaa-1?project=p')).toBe('aaa-1');
+      expect(await lookup('antigravity', 'http://127.0.0.1:7843/c/aaa-1%2Bbbb-2?project=p')).toBe('');
+      expect(await lookup('antigravity', 'https://example.com/c/aaa-1')).toBe('');
+
+      // A sidebar row usually exposes a list item and the button inside it: that is one row, not two
+      const row = (top: number, height: number) => ({ top, height });
+      const one = await bridge.selfTestConversationLookup({ rows: [row(100, 60), row(104, 52)] });
+      expect(one.distinctRows).toBe(1);
+      const two = await bridge.selfTestConversationLookup({
+        rows: [row(100, 60), row(104, 52), row(160, 60)],
+      });
+      expect(two.distinctRows).toBe(2);
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
+  it('reports nothing about the foreground window unless its title belongs to a watched session', async () => {
+    const scriptPath = path.resolve(__dirname, '../../resources/scripts/win32-helper.ps1');
+    const bridge = new Win32Bridge(scriptPath);
+    try {
+      const nothing = { ok: true, provider: '', activeId: '' };
+      expect(await bridge.inspectForeground([])).toEqual(nothing);
+      expect(
+        await bridge.inspectForeground([{ provider: 'claude', title: 'No window has this title 8f2c' }]),
+      ).toEqual(nothing);
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
   it('plays Away Mode alarm chime via SoundPlayer without loading System.Speech or speaking human voice', async () => {
     const defaultScript = buildAwayModePowerShellCommand(true);
     expect(AWAY_ALARM_WAV_PATH).toBe('C:\\Windows\\Media\\Alarm05.wav');

@@ -1,16 +1,22 @@
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { app, globalShortcut, ipcMain, shell } from 'electron';
-import type {
-  AgentSession,
-  AlertEvent,
-  HookInstallStatus,
-  HudDragPhase,
-  NexusSettings,
+import { app, globalShortcut, ipcMain, powerMonitor, shell } from 'electron';
+import {
+  isSurfacedUrgent,
+  type AgentSession,
+  type AlertEvent,
+  type HookInstallStatus,
+  type HudDragPhase,
+  type NexusSettings,
 } from '../shared/types';
 import { AntigravityAdapter } from './adapters/antigravityAdapter';
 import { ClaudeAdapter } from './adapters/claudeAdapter';
 import { CodexAdapter } from './adapters/codexAdapter';
+import {
+  ForegroundReadTracker,
+  needsForegroundCheck,
+  resolveForegroundSession,
+} from './core/foregroundReadTracker';
 import { PollProfiler } from './core/pollProfiler';
 import { resolveUnpackedPath } from './core/resourcePaths';
 import { StateStore } from './core/stateStore';
@@ -23,7 +29,7 @@ import {
 } from './hooks/hookInstaller';
 import { startHookServer, type RunningHookServer } from './hooks/hookServer';
 import { AgyQuotaPoller } from './quota/quotaTracker';
-import { didSessionJumpSucceed, resolveSessionJumpPlan } from './windows/deepLinkResolver';
+import { jumpToSession } from './windows/sessionJump';
 import { TrayManager } from './windows/trayManager';
 import { Win32Bridge } from './windows/win32Bridge';
 import {
@@ -99,7 +105,7 @@ async function bootstrapApp(): Promise<void> {
   const syncHudAutoExpand = (event: HudAutoExpandEvent): boolean => {
     const settings = store.getSettings();
     const baseSnapshot = store.getDashboardSnapshot(getHooksState());
-    const urgentCount = baseSnapshot.counts.waiting + baseSnapshot.counts.review;
+    const urgentCount = baseSnapshot.sessions.filter(isSurfacedUrgent).length;
     const nextAuto = resolveHudAutoExpandState({
       hudMinimized: Boolean(settings.hudMinimized),
       dndEnabled: settings.dndEnabled,
@@ -303,6 +309,64 @@ async function bootstrapApp(): Promise<void> {
       return true;
     });
 
+  const readTracker = new ForegroundReadTracker();
+  let foregroundCheckInFlight = false;
+  let lastForegroundCheckAtMs = 0;
+
+  /** Sessions the user has in front of them need no reminder: read ones are cleared, open prompts keep quiet. */
+  const checkForegroundAsync = (nowMs: number): void => {
+    if (foregroundCheckInFlight || isShuttingDown || nowMs - lastForegroundCheckAtMs < 500) {
+      return;
+    }
+    const watched = store
+      .getSessions()
+      .filter((s) => needsForegroundCheck(s, store.isSettlingReview(s.id)));
+    if (watched.length === 0) {
+      return;
+    }
+    foregroundCheckInFlight = true;
+    lastForegroundCheckAtMs = nowMs;
+    void win32
+      .inspectForeground(watched.map((s) => ({ provider: s.provider, title: s.title })))
+      .then((shown) => {
+        if (!shown.ok) return;
+        const atMs = Date.now();
+        const sessionId = resolveForegroundSession(watched, shown)?.id ?? null;
+        readTracker.observe({
+          atMs,
+          sessionId,
+          lastInputAtMs: atMs - powerMonitor.getSystemIdleTime() * 1000,
+        });
+        const session = sessionId ? store.getSessionById(sessionId) : undefined;
+        if (!session) return;
+        if (readTracker.hasBeenRead(session, atMs)) {
+          store.acknowledgeSession(session.id);
+          pushSnapshot();
+        } else if (
+          session.snoozedUntilMs !== undefined &&
+          readTracker.isBeingWatched(session.id, atMs)
+        ) {
+          store.snoozeWaiting(session.id, atMs);
+        }
+      })
+      .finally(() => {
+        foregroundCheckInFlight = false;
+      });
+  };
+
+  /** A session that finishes in front of the user is read already; away mode must ring regardless. */
+  const dropAlertsAlreadySeen = (alerts: AlertEvent[], nowMs: number): AlertEvent[] =>
+    alerts.filter((alert) => {
+      const isSeen =
+        alert.phase === 'READY_REVIEW' &&
+        store.getSettings().soundProfile !== 'away' &&
+        readTracker.isBeingWatched(alert.sessionId, nowMs);
+      if (isSeen) {
+        store.acknowledgeSession(alert.sessionId);
+      }
+      return !isSeen;
+    });
+
   const runPollPass = (isBootstrap: boolean): void => {
     const now = Date.now();
     const t0 = performance.now();
@@ -342,6 +406,7 @@ async function bootstrapApp(): Promise<void> {
     store.updateAdapterHealth(agyAdapter.getHealth());
     store.updateAdapterHealth(claudeAdapter.getHealth());
     store.updateAdapterHealth(codexAdapter.getHealth());
+    const alerts = dropAlertsAlreadySeen([...a1, ...a2, ...a3], now);
     pushSnapshot();
     const t4 = performance.now();
 
@@ -363,7 +428,8 @@ async function bootstrapApp(): Promise<void> {
       console.warn('[nexus:poll-profile]', JSON.stringify(summary));
     }
 
-    dispatchAlerts([...a1, ...a2, ...a3]);
+    dispatchAlerts(alerts);
+    checkForegroundAsync(now);
   };
 
   hookServer = await startHookServer(store, {
@@ -451,92 +517,75 @@ async function bootstrapApp(): Promise<void> {
     store.acknowledgeAll();
     pushSnapshot();
   });
-  ipcMain.handle('nexus:focusSessionWindow', async (_e, sessionId: string) => {
+  const runSessionJump = async (
+    sessionId: string,
+    isSuperseded: () => boolean,
+  ): Promise<boolean> => {
     win32.stopSpeaking();
     const session = store.getSessionById(sessionId);
     if (!session) return false;
 
     const wasAutoExpanded = hudAutoExpanded;
+    // Looking at a finished session reads it; looking at an open prompt only holds back its reminder
     const rollback =
-      session.phase === 'READY_REVIEW' || session.phase === 'WAITING_ACTION'
-        ? store.acknowledgeSessionWithRollback(sessionId)
-        : null;
-    if (rollback) {
+      session.phase === 'READY_REVIEW' ? store.acknowledgeSessionWithRollback(sessionId) : null;
+    const snoozed = store.snoozeWaiting(sessionId);
+    if (rollback || snoozed) {
       pushSnapshot();
     }
 
-    const plan = resolveSessionJumpPlan(session);
-
-    // 1. Open direct thread deep-link only for providers whose protocol targets an exact thread ID (Codex Desktop)
-    let protocolOpened = false;
-    if (plan.primaryDeepLink) {
-      try {
-        await shell.openExternal(plan.primaryDeepLink);
-        protocolOpened = true;
-        await new Promise((r) => setTimeout(r, 110));
-      } catch {
-        protocolOpened = false;
-      }
-    }
-
-    // 2. Activate exact existing window handle + select matching Windows Terminal tab or Desktop App conversation item
-    let res = await win32.focusSessionWindow({
-      pid: session.pid,
-      rawId: session.rawId,
-      provider: session.provider,
-      surface: session.surface,
-      projectName: session.projectName,
-      cwd: session.cwd,
-      title: session.title,
-      uiaTargetTitle: plan.uiaTargetTitle,
+    const { outcome, last } = await jumpToSession(session, store.getSessions(), {
+      focus: (target) => win32.focusSessionWindow(target),
+      openExternal: (url) => shell.openExternal(url),
+      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      nowMs: () => Date.now(),
+      isSuperseded,
     });
 
-    // 3. Only if no visible Desktop App window exists on screen (hidden to system tray), wake it without spawning a new project window
-    if (!res.focused && plan.wakeDeepLink) {
-      try {
-        await shell.openExternal(plan.wakeDeepLink);
-        protocolOpened = true;
-        await new Promise((r) => setTimeout(r, 220));
-        res = await win32.focusSessionWindow({
-          pid: session.pid,
-          rawId: session.rawId,
-          provider: session.provider,
-          surface: session.surface,
-          projectName: session.projectName,
-          cwd: session.cwd,
-          title: session.title,
-          uiaTargetTitle: plan.uiaTargetTitle,
-        });
-      } catch {
-        // Ignore tray-wake deep-link error
-      }
+    if (outcome === 'arrived') {
+      // Hide Command Deck after the target window has taken focus so Deck never covers the target
+      windowManager.hideDeckIfVisible();
+      return true;
     }
 
-    const succeeded = didSessionJumpSucceed(session, protocolOpened, res);
-    if (!succeeded) {
+    if (outcome === 'missed') {
       console.warn(
         '[nexus:focus-miss]',
         JSON.stringify({
           provider: session.provider,
           surface: session.surface,
-          selectionPath: res.selectionPath,
-          matchedExe: res.matchedExe,
-          matchScore: res.matchScore,
+          selectionPath: last.selectionPath,
+          matchedExe: last.matchedExe,
+          matchScore: last.matchScore,
         }),
       );
-      if (rollback) {
-        store.revertAcknowledge(rollback);
-        if (wasAutoExpanded) {
-          syncHudAutoExpand('alert');
-        }
-        pushSnapshot();
-      }
-      return false;
     }
+    if (rollback || snoozed) {
+      store.revertAcknowledge(rollback);
+      store.clearWaitingSnooze(sessionId);
+      if (wasAutoExpanded) {
+        syncHudAutoExpand('alert');
+      }
+      pushSnapshot();
+    }
+    // The user has moved on to another session, so there is nothing to report about this one
+    return outcome === 'superseded';
+  };
 
-    // 4. Hide Command Deck after target window has taken focus so Deck never covers the target
-    windowManager.hideDeckIfVisible();
-    return true;
+  let latestJump: { sessionId: string; done: Promise<boolean> } | null = null;
+  ipcMain.handle('nexus:focusSessionWindow', (_e, sessionId: string) => {
+    // A double click is one jump, not a second one that would undo the first
+    if (latestJump?.sessionId === sessionId) {
+      return latestJump.done;
+    }
+    const jump = { sessionId, done: Promise.resolve(false) };
+    latestJump = jump;
+    jump.done = runSessionJump(sessionId, () => latestJump !== jump).finally(() => {
+      if (latestJump === jump) {
+        latestJump = null;
+      }
+    });
+    return jump.done;
   });
   ipcMain.handle('nexus:updateSettings', (_e, patch: Partial<NexusSettings>) =>
     handleUpdateSettings(patch),

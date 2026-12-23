@@ -427,6 +427,96 @@ function Get-SidebarScrollStops([double]$origPct, [double]$viewPct) {
     return $stops.ToArray()
 }
 
+# ID of the conversation an app page shows, 'none' for the app's other pages, '' when the page is not the app itself
+function Get-ConversationIdFromUrl([string]$url, [string]$provider) {
+    if (-not $url) { return '' }
+    if ($provider -eq 'claude') {
+        if ($url -notmatch '^https://claude\.ai(?:/|$)') { return '' }
+        $path = ($url -split '[?#]', 2)[0]
+        if ($path -match '/(local_[A-Za-z0-9-]{1,64})(?:/|$)') { return $Matches[1] }
+        return 'none'
+    }
+    if ($provider -eq 'antigravity') {
+        if ($url -notmatch '^(?i)https?://(?:127\.0\.0\.1|localhost)(?::\d+)?/') { return '' }
+        if ($url -match '[?&]focused=([^&#]+)') { return [Uri]::UnescapeDataString($Matches[1]) }
+        if ($url -notmatch '/c/([^/?#]+)') { return 'none' }
+        # Several conversations side by side and no word on which one has the focus
+        $ids = @([Uri]::UnescapeDataString($Matches[1]) -split '\+' | Where-Object { $_ })
+        if ($ids.Count -eq 1) { return $ids[0] }
+    }
+    return ''
+}
+
+function Get-ElementUrl($el) {
+    $vp = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+        return [string]$vp.Current.Value
+    }
+    return ''
+}
+
+function Get-ActiveConversationId($root, [string]$provider) {
+    if ($null -eq $root) { return '' }
+    if ($provider -eq 'antigravity') {
+        $shell = Find-AgyShellDocument $root
+        if ($null -eq $shell) { return '' }
+        return (Get-ConversationIdFromUrl (Get-ElementUrl $shell) $provider)
+    }
+    if ($provider -ne 'claude') { return '' }
+    $seen = ''
+    try {
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        $queue = New-Object 'System.Collections.Generic.Queue[object]'
+        $queue.Enqueue(@{ el = $root; d = 0 })
+        $visited = 0
+        while ($queue.Count -gt 0 -and $visited -lt 64) {
+            $item = $queue.Dequeue()
+            $visited += 1
+            if ($item.el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document) {
+                $url = Get-ElementUrl $item.el
+                $id = Get-ConversationIdFromUrl $url $provider
+                if ($id -and $id -ne 'none') { return $id }
+                if ($id) { $seen = $id }
+                # The page itself can be huge; everything needed is in its address
+                if ($url) { continue }
+            }
+            if ([int]$item.d -lt 12) {
+                $ch = $walker.GetFirstChild($item.el)
+                while ($null -ne $ch) {
+                    $queue.Enqueue(@{ el = $ch; d = ([int]$item.d + 1) })
+                    $ch = $walker.GetNextSibling($ch)
+                }
+            }
+        }
+    } catch {}
+    return $seen
+}
+
+# After a click that went by title: did the app really switch to the wanted conversation?
+function Wait-ActiveConversation($root, [string]$provider, [string]$wantedId) {
+    $seen = ''
+    for ($i = 0; $i -lt 6; $i++) {
+        Start-Sleep -Milliseconds 100
+        $seen = Get-ActiveConversationId $root $provider
+        if ($seen -eq $wantedId) { return $true }
+    }
+    return (-not $seen)
+}
+
+function Get-DistinctRowCount($rows) {
+    $centers = New-Object 'System.Collections.Generic.List[double]'
+    foreach ($r in $rows) {
+        $h = [double]$r.height
+        $center = [double]$r.top + $h / 2.0
+        $known = $false
+        foreach ($c in $centers) {
+            if ([Math]::Abs($c - $center) -lt ($h / 2.0)) { $known = $true; break }
+        }
+        if (-not $known) { [void]$centers.Add($center) }
+    }
+    return $centers.Count
+}
+
 function Find-AgyShellDocument($root) {
     if ($null -eq $root) { return $null }
     try {
@@ -654,20 +744,34 @@ function Get-WindowLeadTitle([string]$winTitle) {
     return $winTitle.Trim()
 }
 
-function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$targetTitle, [string]$projectName, [string]$rawId, [string]$provider) {
+function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$targetTitle, [string]$projectName, [string]$rawId, [string]$provider, [string]$hostSessionId, [bool]$activeOnly) {
     if (-not $script:uiaLoaded -or $hWnd -eq [IntPtr]::Zero) {
         return @{ selected = $false; selectionPath = 'none' }
     }
-    if ($targetTitle) {
-        $leadTitle = Get-WindowLeadTitle $winTitle
-        if ($leadTitle -and $leadTitle.Equals($targetTitle, [System.StringComparison]::OrdinalIgnoreCase)) {
-            return @{ selected = $true; selectionPath = 'already_active' }
-        }
-    }
+    $wantedId = ''
+    if ($provider -eq 'claude') { $wantedId = $hostSessionId }
+    elseif ($provider -eq 'antigravity') { $wantedId = $rawId }
+    $activeId = ''
     try {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($hWnd)
         if ($null -eq $root) {
             return @{ selected = $false; selectionPath = 'none' }
+        }
+        if ($wantedId) {
+            $activeId = Get-ActiveConversationId $root $provider
+            if ($activeId -eq $wantedId) {
+                return @{ selected = $true; selectionPath = 'active_id'; activeId = $activeId }
+            }
+        }
+        if ($activeOnly) {
+            return @{ selected = $false; selectionPath = 'none'; activeId = $activeId }
+        }
+        # Window titles are not unique, so they only count when the visible conversation has no readable ID
+        if ($targetTitle -and -not $activeId) {
+            $leadTitle = Get-WindowLeadTitle $winTitle
+            if ($leadTitle -and $leadTitle.Equals($targetTitle, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return @{ selected = $true; selectionPath = 'already_active' }
+            }
         }
 
         $winRect = $root.Current.BoundingRectangle
@@ -793,8 +897,8 @@ function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$t
                             if (-not [double]::IsInfinity($br.Top) -and ($br.Top - $winRect.Top) -ge -20.0 -and ($br.Top - $winRect.Top) -lt 120.0) {
                                 $bName = [string]$btn.Current.Name
                                 if ($bName -and $bName.Equals($expectedTabName, [System.StringComparison]::OrdinalIgnoreCase)) {
-                                    $ok = [bool](Invoke-UiaElement $btn)
-                                    return @{ selected = $ok; selectionPath = if ($ok) { 'agy_top_tab' } else { 'none' } }
+                                    $ok = [bool](Invoke-UiaElement $btn) -and (Wait-ActiveConversation $root $provider $rawId)
+                                    return @{ selected = $ok; selectionPath = if ($ok) { 'agy_top_tab' } else { 'wrong_conversation' } }
                                 }
                             }
                         }
@@ -829,6 +933,8 @@ function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$t
         $bestEl = $null
         $bestScore = 0
         $bestTop = -1.0
+        $bestTier = 0
+        $bestTierRows = New-Object System.Collections.ArrayList
         $maxScan = [Math]::Min($nodes.Count, 2500)
         for ($i = 0; $i -lt $maxScan; $i++) {
             $el = $nodes.Item($i)
@@ -853,6 +959,7 @@ function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$t
             } else {
                 continue
             }
+            $tier = $sc
 
             $rect = $el.Current.BoundingRectangle
             if ($hasWinRect) {
@@ -881,6 +988,14 @@ function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$t
                 $sc += 12
             }
 
+            if ($tier -gt $bestTier) {
+                $bestTier = $tier
+                $bestTierRows.Clear()
+            }
+            if ($tier -eq $bestTier) {
+                [void]$bestTierRows.Add(@{ top = [double]$rect.Top; height = [double]$rect.Height })
+            }
+
             $take = $false
             if ($sc -gt $bestScore) {
                 $take = $true
@@ -895,12 +1010,20 @@ function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$t
             }
         }
 
+        # Several rows carry this title: clicking one of them would be a guess
+        if (-not $sameAsProject -and (Get-DistinctRowCount $bestTierRows) -gt 1) {
+            return @{ selected = $false; selectionPath = 'ambiguous_title'; activeId = $activeId }
+        }
+
         if ($null -ne $bestEl -and $bestScore -ge 95) {
             $ok = [bool](Invoke-UiaElement $bestEl)
+            if ($ok -and $provider -eq 'antigravity' -and $rawId -and -not (Wait-ActiveConversation $root $provider $rawId)) {
+                return @{ selected = $false; selectionPath = 'wrong_conversation' }
+            }
             return @{ selected = $ok; selectionPath = if ($ok) { 'sidebar_title' } else { 'none' } }
         }
     } catch {}
-    return @{ selected = $false; selectionPath = 'none' }
+    return @{ selected = $false; selectionPath = 'none'; activeId = $activeId }
 }
 
 function Test-PidHasVisibleTerminal($procMap, $visibleWinExesByPid, [bool]$hasDedicatedTermWin, [uint32]$startPid) {
@@ -1096,6 +1219,8 @@ function Focus-TargetWindow($req) {
     $surface = [string]$req.surface
     $pidVal = if ($null -ne $req.pid -and [int]$req.pid -gt 0) { [uint32]$req.pid } else { [uint32]0 }
     $selectOnly = [bool]$req.selectOnly
+    $hostSessionId = [string]$req.hostSessionId
+    $activeOnly = [bool]$req.activeOnly
 
     $ancestors = if ($pidVal -gt 0) {
         [NexusWin32]::GetAncestorsFromMap($procMap, $pidVal)
@@ -1153,13 +1278,15 @@ function Focus-TargetWindow($req) {
 
     $selectedItem = $false
     $selectionPath = 'none'
+    $activeId = ''
     if ($bestExe -like '*windowsterminal*') {
         $selectedItem = [bool](Select-TerminalTab $bestWin.Handle $proj $cwdLeaf $title $cliExeHint)
         $selectionPath = if ($selectedItem) { 'terminal_tab' } else { 'none' }
-    } elseif ($surface -eq 'desktop' -and ($uiaTargetTitle -or ($provider -eq 'antigravity' -and $rawId))) {
-        $selRes = Select-AppConversationItem $bestWin.Handle $bestWin.Title $uiaTargetTitle $proj $rawId $provider
+    } elseif ($surface -eq 'desktop' -and ($uiaTargetTitle -or $hostSessionId -or ($provider -eq 'antigravity' -and $rawId))) {
+        $selRes = Select-AppConversationItem $bestWin.Handle $bestWin.Title $uiaTargetTitle $proj $rawId $provider $hostSessionId $activeOnly
         $selectedItem = [bool]$selRes.selected
         $selectionPath = [string]$selRes.selectionPath
+        $activeId = [string]$selRes.activeId
 
         # Multi-window Desktop fallback: if multiple Antigravity/Claude/Codex windows are open and the first window did not contain this conversation, try remaining eligible windows!
         if (-not $selectedItem -and $candidates.Count -gt 1) {
@@ -1174,7 +1301,7 @@ function Focus-TargetWindow($req) {
                 if (-not (Test-WindowHostEligible $surface $provider $altExe $altTitle $isAnc $isCli)) {
                     continue
                 }
-                $altSel = Select-AppConversationItem $altWin.Handle $altTitle $uiaTargetTitle $proj $rawId $provider
+                $altSel = Select-AppConversationItem $altWin.Handle $altTitle $uiaTargetTitle $proj $rawId $provider $hostSessionId $activeOnly
                 if ([bool]$altSel.selected) {
                     $bestWin = $altWin
                     $bestExe = $altExe
@@ -1187,6 +1314,7 @@ function Focus-TargetWindow($req) {
                     }
                     $selectedItem = $true
                     $selectionPath = [string]$altSel.selectionPath
+                    $activeId = [string]$altSel.activeId
                     break
                 }
             }
@@ -1205,7 +1333,35 @@ function Focus-TargetWindow($req) {
         matchedTitle = [string]$bestTitleShort
         matchScore = [int]$matched.score
         selectionPath = [string]$selectionPath
+        activeId = [string]$activeId
     }
+}
+
+# Cheap checks first: the page is only looked at when the window title belongs to a watched session
+function Get-ForegroundConversation($watched) {
+    $nothing = @{ provider = ''; activeId = '' }
+    if (-not $script:uiaLoaded -or $null -eq $watched) { return $nothing }
+    $hWnd = [NexusWin32]::GetForegroundWindow()
+    if ($hWnd -eq [IntPtr]::Zero) { return $nothing }
+    $len = [NexusWin32]::GetWindowTextLength($hWnd)
+    if ($len -le 0) { return $nothing }
+    $sb = New-Object System.Text.StringBuilder ($len + 2)
+    [void][NexusWin32]::GetWindowText($hWnd, $sb, $sb.Capacity)
+    $winTitle = $sb.ToString()
+    foreach ($w in $watched) {
+        # Long titles are cut off on our side
+        $prefix = [string]$w.title
+        if ($prefix.Length -gt 40) { $prefix = $prefix.Substring(0, 40) }
+        if (-not $prefix -or -not $winTitle.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        [uint32]$winPid = 0
+        [void][NexusWin32]::GetWindowThreadProcessId($hWnd, [ref]$winPid)
+        $exe = [string](Get-Process -Id $winPid).ProcessName
+        $provider = [string]$w.provider
+        if (-not (Test-WindowHostEligible 'desktop' $provider $exe $winTitle $false $false)) { continue }
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($hWnd)
+        return @{ provider = $provider; activeId = [string](Get-ActiveConversationId $root $provider) }
+    }
+    return $nothing
 }
 
 while ($true) {
@@ -1251,6 +1407,13 @@ while ($true) {
                 $resp.matchedTitle = [string]$res.matchedTitle
                 $resp.matchScore = [int]$res.matchScore
                 $resp.selectionPath = [string]$res.selectionPath
+                $resp.activeId = [string]$res.activeId
+            }
+            'inspectForeground' {
+                $res = Get-ForegroundConversation $req.watched
+                $resp.ok = $true
+                $resp.provider = [string]$res.provider
+                $resp.activeId = [string]$res.activeId
             }
             'inspectTerminalHosts' {
                 $res = Test-TerminalReachability $req
@@ -1313,6 +1476,11 @@ while ($true) {
                 $picked = Select-BestSidebarScrollerCandidate $winBox $cands
                 $resp.ok = $true
                 $resp.pickedId = if ($null -ne $picked) { [string]$picked.id } else { '' }
+            }
+            'selfTestConversationLookup' {
+                $resp.ok = $true
+                $resp.conversationId = [string](Get-ConversationIdFromUrl ([string]$req.url) ([string]$req.provider))
+                $resp.distinctRows = [int](Get-DistinctRowCount $req.rows)
             }
             'createShortcut' {
                 $ws = New-Object -ComObject WScript.Shell

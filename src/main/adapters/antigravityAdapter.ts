@@ -962,6 +962,7 @@ export class AntigravityAdapter {
           subagentCount: subagentCounts.get(row.conversation_id) ?? 0,
           contextTokens: extractAgyContextTokens(tailSteps),
           startedAtMs,
+          turnStartedAtMs: Date.parse(row.last_user_input_time) || undefined,
           updatedAtMs,
         };
 

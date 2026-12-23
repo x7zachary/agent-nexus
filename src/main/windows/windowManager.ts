@@ -1,10 +1,11 @@
 import path from 'node:path';
 import { BrowserWindow, app, screen } from 'electron';
-import type {
-  AlertEvent,
-  DashboardSnapshot,
-  HudDragPhase,
-  NexusSettings,
+import {
+  isSurfacedUrgent,
+  type AlertEvent,
+  type DashboardSnapshot,
+  type HudDragPhase,
+  type NexusSettings,
 } from '../../shared/types';
 import { resolveUnpackedPath } from '../core/resourcePaths';
 
@@ -12,7 +13,7 @@ export const HUD_WIDTH = 356;
 export const HUD_COLLAPSED_HEIGHT = 54;
 export const HUD_MINI_WIDTH = 54;
 export const HUD_MINI_HEIGHT = 44;
-export const HUD_MAX_HEIGHT = 360;
+export const HUD_MAX_HEIGHT = 400;
 export const HUD_IDLE_OPACITY = 0.78;
 export const HUD_HOVER_OPACITY = 0.98;
 const SNAP_THRESHOLD_PX = 26;
@@ -64,7 +65,7 @@ export function computeHudSnapshotSignature(snapshot: DashboardSnapshot): string
   const topUrgent = settings.dndEnabled
     ? []
     : sessions
-        .filter((s) => s.phase === 'WAITING_ACTION' || s.phase === 'READY_REVIEW')
+        .filter(isSurfacedUrgent)
         .slice(0, 3)
         .map((s) => ({
           id: s.id,
@@ -74,6 +75,7 @@ export function computeHudSnapshotSignature(snapshot: DashboardSnapshot): string
           title: s.title,
           pendingActionText: s.pendingActionText,
           previewText: s.previewText,
+          backgroundTaskCount: s.backgroundTaskCount,
         }));
   return JSON.stringify({
     counts,

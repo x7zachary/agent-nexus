@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import type { AlertEvent, ProviderKind, SurfaceKind } from '../../shared/types';
+import type { ForegroundConversation } from '../core/foregroundReadTracker';
 import { resolveUnpackedPath } from '../core/resourcePaths';
 import { redactSecrets } from '../security/redact';
 
@@ -22,6 +23,34 @@ export interface FocusDiagnosticEntry {
   matchScore: number;
   selectionPath: string;
   durationMs: number;
+}
+
+export interface FocusTarget {
+  pid?: number;
+  rawId?: string;
+  /** Claude Desktop's own session ID, compared with the one in the address of the visible page. */
+  hostSessionId?: string;
+  provider: ProviderKind;
+  surface: SurfaceKind;
+  projectName: string;
+  cwd?: string;
+  title?: string;
+  uiaTargetTitle?: string;
+  /** Leave the window order alone. */
+  selectOnly?: boolean;
+  /** Only check whether the target is already on screen; never click anything. */
+  activeOnly?: boolean;
+}
+
+export interface FocusResult {
+  focused: boolean;
+  selectedItem: boolean;
+  matchedExe: string;
+  matchedTitle: string;
+  matchScore: number;
+  selectionPath: string;
+  /** ID of the visible conversation, 'none' when the app shows something else, '' when unreadable. */
+  activeId: string;
 }
 
 export class TtsDebouncer {
@@ -356,24 +385,7 @@ export class Win32Bridge {
     };
   }
 
-  public async focusSessionWindow(target: {
-    pid?: number;
-    rawId?: string;
-    provider: ProviderKind;
-    surface: SurfaceKind;
-    projectName: string;
-    cwd?: string;
-    title?: string;
-    uiaTargetTitle?: string;
-    selectOnly?: boolean;
-  }): Promise<{
-    focused: boolean;
-    selectedItem: boolean;
-    matchedExe: string;
-    matchedTitle: string;
-    matchScore: number;
-    selectionPath: string;
-  }> {
+  public async focusSessionWindow(target: FocusTarget): Promise<FocusResult> {
     const startMs = Date.now();
     const res = await this.callRpc({ cmd: 'focus', ...target }, 5500);
     const focused = res.ok === true;
@@ -383,19 +395,23 @@ export class Win32Bridge {
       typeof res.matchedTitle === 'string' ? redactSecrets(res.matchedTitle, 80) : '';
     const matchScore = typeof res.matchScore === 'number' ? res.matchScore : 0;
     const selectionPath = typeof res.selectionPath === 'string' ? res.selectionPath : 'none';
-    this.recordFocusDiagnostic({
-      timestampMs: startMs,
-      provider: target.provider,
-      surface: target.surface,
-      projectName: target.projectName,
-      focused,
-      selectedItem,
-      matchedExe,
-      matchedTitle,
-      matchScore,
-      selectionPath,
-      durationMs: Math.max(0, Date.now() - startMs),
-    });
+    const activeId = typeof res.activeId === 'string' ? res.activeId : '';
+    // Repeated checks while an app switches pages would only crowd real jumps out of the log
+    if (!(target.activeOnly && target.selectOnly)) {
+      this.recordFocusDiagnostic({
+        timestampMs: startMs,
+        provider: target.provider,
+        surface: target.surface,
+        projectName: target.projectName,
+        focused,
+        selectedItem,
+        matchedExe,
+        matchedTitle,
+        matchScore,
+        selectionPath,
+        durationMs: Math.max(0, Date.now() - startMs),
+      });
+    }
     return {
       focused,
       selectedItem,
@@ -403,6 +419,19 @@ export class Win32Bridge {
       matchedTitle,
       matchScore,
       selectionPath,
+      activeId,
+    };
+  }
+
+  /** Says which conversation the foreground window shows, if its title matches a watched session. */
+  public async inspectForeground(
+    watched: Array<{ provider: ProviderKind; title: string }>,
+  ): Promise<ForegroundConversation & { ok: boolean }> {
+    const res = await this.callRpc({ cmd: 'inspectForeground', watched }, 1500);
+    return {
+      ok: res.ok === true,
+      provider: res.provider === 'claude' || res.provider === 'antigravity' ? res.provider : '',
+      activeId: typeof res.activeId === 'string' ? res.activeId : '',
     };
   }
 
@@ -513,6 +542,19 @@ export class Win32Bridge {
     return {
       ok: res.ok === true,
       pickedId: typeof res.pickedId === 'string' ? res.pickedId : '',
+    };
+  }
+
+  public async selfTestConversationLookup(params: {
+    provider?: ProviderKind;
+    url?: string;
+    rows?: Array<{ top: number; height: number }>;
+  }): Promise<{ ok: boolean; conversationId: string; distinctRows: number }> {
+    const res = await this.callRpc({ cmd: 'selfTestConversationLookup', ...params }, 5000);
+    return {
+      ok: res.ok === true,
+      conversationId: typeof res.conversationId === 'string' ? res.conversationId : '',
+      distinctRows: typeof res.distinctRows === 'number' ? res.distinctRows : -1,
     };
   }
 

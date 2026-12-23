@@ -260,6 +260,7 @@ describe('AntigravityAdapter', () => {
     expect(longTest.subagentCount).toBe(2);
     expect(longTest.phase).toBe('RUNNING');
     expect(longTest.activeTool).toBe('run_command');
+    expect(longTest.turnStartedAtMs).toBe(longTest.startedAtMs);
 
     const planWait = sessions.find((s) => s.rawId === 'conv-plan')!;
     expect(planWait.surface).toBe('desktop');

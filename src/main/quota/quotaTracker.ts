@@ -59,6 +59,7 @@ function normalizeWindowForNow(win: QuotaWindow | undefined, nowMs: number): Quo
       ...win,
       remainingPct: 100,
       resetsAtMs: undefined,
+      resetPassed: true,
     };
   }
   return { ...win };

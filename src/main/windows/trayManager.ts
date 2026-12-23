@@ -73,7 +73,7 @@ export class TrayManager {
       { type: 'separator' },
       {
         label: '全部标为已阅',
-        enabled: waiting + review > 0,
+        enabled: review > 0,
         click: () => this.callbacks.onAcknowledgeAll(),
       },
       {

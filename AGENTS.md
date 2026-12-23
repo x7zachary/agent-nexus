@@ -5,12 +5,12 @@ Windows 11 原生多 AI Agent（Antigravity / Claude / Codex）任务总控舱�
 ## 1. 模块入口地图
 
 - **主进程编排**：`src/main/index.ts`（轮询调度、IPC 路由、全局快捷键 `Alt+Shift+A`）、`src/main/preload.ts`（`NexusIpcApi` 桥接）
-- **共享契约**：`src/shared/types.ts`（`AgentSession`、`DashboardSnapshot`、`ProviderQuota`、`NexusIpcApi`）
-- **状态与存储**：`src/main/core/stateStore.ts`（聚合去重、已阅水位、Hook 覆盖、配额归一化）、`src/main/core/resourcePaths.ts`
-- **三平台适配器**：`src/main/adapters/antigravityAdapter.ts`、`claudeAdapter.ts`、`codexAdapter.ts`、`jsonlTailReader.ts`、`sqliteReader.ts`
+- **共享契约**：`src/shared/types.ts`（`AgentSession`、`DashboardSnapshot`、`ProviderQuota`、`NexusIpcApi`）、`src/shared/toolRequest.ts`（待批准内容的统一文案）
+- **状态与存储**：`src/main/core/stateStore.ts`（聚合去重、已阅水位、等待提醒周期、Hook 覆盖、配额归一化）、`src/main/core/foregroundReadTracker.ts`（前台查看自动已读）、`src/main/core/resourcePaths.ts`
+- **三平台适配器**：`src/main/adapters/antigravityAdapter.ts`、`claudeAdapter.ts`、`claudeBackgroundTasks.ts`、`codexAdapter.ts`、`jsonlTailReader.ts`、`sqliteReader.ts`
 - **实时 Hook 通道**：`src/main/hooks/hookServer.ts`（本地 `127.0.0.1:47821`）、`hookInstaller.ts`、`resources/hooks/{claude,agy}-hook-bridge.mjs`
 - **官方配额追踪**：`src/main/quota/quotaTracker.ts`
-- **Win32 与窗口管理**：`src/main/windows/windowManager.ts`、`win32Bridge.ts`、`deepLinkResolver.ts`、`trayManager.ts`、`resources/scripts/win32-helper.ps1`
+- **Win32 与窗口管理**：`src/main/windows/windowManager.ts`、`win32Bridge.ts`、`deepLinkResolver.ts`、`sessionJump.ts`（按会话 ID 跳转并核对）、`trayManager.ts`、`resources/scripts/win32-helper.ps1`
 - **渲染进程视图**：`src/renderer/main.tsx`、`views/HudPillView.tsx`、`views/CommandDeckView.tsx`、`components/{SessionCard,QuotaStrip,NeuralOrb}.tsx`
 
 ## 2. 常用校验与构建命令

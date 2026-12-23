@@ -6,6 +6,7 @@ import {
   type NexusSettings,
 } from '../shared/types';
 import { soundEngine } from './audio/soundEngine';
+import { FOCUS_NOTICE_MS, describeFocusMiss } from './focusNotice';
 import './styles/theme.css';
 import { CommandDeckView } from './views/CommandDeckView';
 import { HudPillView } from './views/HudPillView';
@@ -123,15 +124,16 @@ const AppRoot: React.FC = () => {
   }, []);
 
   const handleFocus = (sessionId: string) => {
+    const target = snapshot.sessions.find((s) => s.id === sessionId);
     void window.nexusApi?.focusSessionWindow(sessionId).then((focused) => {
       if (focused === false) {
-        setFocusNotice('未能切换到目标会话或原窗口，已为你保留该待办，请手动切回对应会话。');
+        setFocusNotice(describeFocusMiss(target));
         if (focusNoticeTimerRef.current) {
           clearTimeout(focusNoticeTimerRef.current);
         }
         focusNoticeTimerRef.current = setTimeout(() => {
           setFocusNotice(null);
-        }, 3800);
+        }, FOCUS_NOTICE_MS);
       } else {
         setFocusNotice(null);
       }
@@ -163,6 +165,7 @@ const AppRoot: React.FC = () => {
         onUpdateSettings={handleUpdateSettings}
         onOpenDeck={() => void window.nexusApi?.openCommandDeck()}
         onToggleDeck={() => void window.nexusApi?.toggleCommandDeck()}
+        focusNotice={focusNotice}
       />
     );
   }

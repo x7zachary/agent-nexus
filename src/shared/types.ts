@@ -8,6 +8,8 @@ export type HudDragPhase = 'start' | 'move' | 'end';
 export interface AgentSession {
   id: string;
   rawId: string;
+  /** The desktop app's own ID for this session, which is what its links and pages use. */
+  hostSessionId?: string;
   provider: ProviderKind;
   surface: SurfaceKind;
   projectName: string;
@@ -22,11 +24,25 @@ export interface AgentSession {
   previewText: string;
   activeTool?: string;
   subagentCount: number;
+  /** Set when the turn has ended but background work it started is still going. */
+  backgroundTaskCount?: number;
   contextTokens?: number;
   pid?: number;
   startedAtMs: number;
+  /** When the user's latest message started the current turn. */
+  turnStartedAtMs?: number;
   updatedAtMs: number;
   unreadSinceMs?: number;
+  /** Set while an open prompt the user already jumped to is holding back its next reminder. */
+  snoozedUntilMs?: number;
+}
+
+/** Whether a session should claim attention right now, as opposed to merely being counted. */
+export function isSurfacedUrgent(session: AgentSession): boolean {
+  return (
+    session.phase === 'READY_REVIEW' ||
+    (session.phase === 'WAITING_ACTION' && session.snoozedUntilMs === undefined)
+  );
 }
 
 export interface NexusSettings {
@@ -70,6 +86,8 @@ export interface NormalizedHookEvent {
   phase: SessionPhase;
   waitReason?: WaitReasonKind;
   pendingActionText?: string;
+  /** The text only says that something is waiting, not what. */
+  pendingActionIsGeneric?: boolean;
   previewText?: string;
   activeTool?: string;
   contextTokens?: number;
@@ -82,6 +100,8 @@ export interface QuotaWindow {
   label: string;
   remainingPct: number;
   resetsAtMs?: number;
+  /** The window has reset since this was read, so what is left now is not known. */
+  resetPassed?: boolean;
 }
 
 export interface ProviderQuota {

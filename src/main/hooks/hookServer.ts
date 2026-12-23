@@ -10,6 +10,7 @@ import type {
   SurfaceKind,
   WaitReasonKind,
 } from '../../shared/types';
+import { describeToolRequest } from '../../shared/toolRequest';
 import type { StateStore } from '../core/stateStore';
 import {
   isAwaitingBackgroundWorkTurn,
@@ -211,11 +212,8 @@ function normalizeClaudeEvent(
     const toolInput =
       payload.tool_input && typeof payload.tool_input === 'object'
         ? (payload.tool_input as Record<string, unknown>)
-        : {};
-    const detail =
-      (typeof toolInput.command === 'string' && toolInput.command) ||
-      (typeof toolInput.file_path === 'string' && toolInput.file_path) ||
-      '';
+        : undefined;
+    const request = describeToolRequest(toolName, toolInput);
     return {
       provider: 'claude',
       surface,
@@ -223,8 +221,8 @@ function normalizeClaudeEvent(
       cwd,
       projectName,
       phase: 'WAITING_ACTION',
-      waitReason: 'permission',
-      pendingActionText: detail ? `等待授权 ${toolName}: ${detail}` : `等待授权执行 ${toolName}`,
+      waitReason: request.waitReason,
+      pendingActionText: request.text,
     };
   }
 
@@ -248,6 +246,7 @@ function normalizeClaudeEvent(
       phase: 'WAITING_ACTION',
       waitReason,
       pendingActionText: message || '等待你在 Claude 中确认或选择',
+      pendingActionIsGeneric: true,
     };
   }
 

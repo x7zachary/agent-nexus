@@ -44,6 +44,7 @@ interface RolloutInspectResult {
   previewText: string;
   activeTool?: string;
   contextTokens?: number;
+  turnStartedAtMs?: number;
   quota?: ProviderQuota;
 }
 
@@ -134,6 +135,7 @@ export class CodexAdapter {
       let previewText = fallbackPreview;
       let activeTool: string | undefined;
       let contextTokens: number | undefined = cached?.contextTokens;
+      let turnStartedAtMs: number | undefined = cached?.turnStartedAtMs;
       let quota: ProviderQuota | undefined = cached?.quota;
 
       for (const ev of events) {
@@ -146,6 +148,8 @@ export class CodexAdapter {
 
         if (topType === 'event_msg' && subType === 'task_started') {
           phase = 'RUNNING';
+          turnStartedAtMs =
+            typeof ev.timestamp === 'string' ? Date.parse(ev.timestamp) || undefined : undefined;
           waitReason = undefined;
           pendingActionText = undefined;
           activeTool = undefined;
@@ -232,6 +236,7 @@ export class CodexAdapter {
         previewText,
         activeTool: phase === 'RUNNING' ? activeTool : undefined,
         contextTokens,
+        turnStartedAtMs,
         quota,
       };
       this.rolloutCache.set(rolloutPath, result);
@@ -389,6 +394,7 @@ export class CodexAdapter {
         subagentCount: 0,
         contextTokens: rollout.contextTokens,
         startedAtMs,
+        turnStartedAtMs: rollout.turnStartedAtMs,
         updatedAtMs,
       });
     }

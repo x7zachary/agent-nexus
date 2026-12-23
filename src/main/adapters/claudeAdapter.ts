@@ -9,20 +9,24 @@ import type {
   SurfaceKind,
   WaitReasonKind,
 } from '../../shared/types';
+import { describeToolRequest, type ToolRequest } from '../../shared/toolRequest';
 import {
   extractClaudeAccountFingerprint,
   normalizeQuotaForNow,
   parseClaudeCachedUsageQuota,
 } from '../quota/quotaTracker';
 import { redactSecrets } from '../security/redact';
+import { countPendingBackgroundTasks } from './claudeBackgroundTasks';
 import { isHeadlessClaudeEntrypoint, isSystemTempCwd } from './headlessFilter';
 import { readJsonlTail } from './jsonlTailReader';
 
 interface ClaudeSessionJson {
   pid?: number;
   sessionId?: string;
+  hostSessionId?: string;
   cwd?: string;
   startedAt?: number;
+  promptedAt?: number;
   updatedAt?: number;
   statusUpdatedAt?: number;
   kind?: string;
@@ -32,11 +36,6 @@ interface ClaudeSessionJson {
   waitingFor?: string;
 }
 
-interface LastToolUseSummary {
-  name: string;
-  detail?: string;
-}
-
 interface TranscriptSummary {
   mtimeMs: number;
   size: number;
@@ -44,8 +43,9 @@ interface TranscriptSummary {
   lastPrompt: string;
   previewText: string;
   activeTool?: string;
-  lastToolUse?: LastToolUseSummary;
+  lastToolRequest?: ToolRequest;
   contextTokens?: number;
+  pendingBackgroundCount: number;
   hasAssistantTurn: boolean;
   isMidTurn: boolean;
   isHeadlessTranscript: boolean;
@@ -54,6 +54,10 @@ interface TranscriptSummary {
 }
 
 const CLAUDE_MID_TURN_WINDOW_MS = 180_000;
+/** Four in five turns that wait for background work resume by themselves within this time. */
+const BACKGROUND_HOLD_MS = 10 * 60_000;
+/** Same shape Claude Desktop accepts in its own session links. */
+const HOST_SESSION_ID_PATTERN = /^local_[A-Za-z0-9-]{1,64}$/;
 
 export function defaultIsPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) {
@@ -216,7 +220,7 @@ export class ClaudeAdapter {
       let lastPrompt = '';
       let previewText = '';
       let activeTool: string | undefined;
-      let lastToolUse: LastToolUseSummary | undefined;
+      let lastToolRequest: ToolRequest | undefined;
       let contextTokens: number | undefined;
       let hasAssistantTurn = false;
       let isMidTurn = false;
@@ -279,7 +283,6 @@ export class ClaudeAdapter {
             isMidTurn = stopReason === 'tool_use';
           } else if (Array.isArray(msg.content)) {
             let latestToolInMsg: string | undefined;
-            let latestToolDetail: LastToolUseSummary | undefined;
             let hasTextBlock = false;
             let hasThinkingBlock = false;
             for (const block of msg.content) {
@@ -295,28 +298,15 @@ export class ClaudeAdapter {
                 hasTextBlock = true;
               } else if (b.type === 'tool_use' && typeof b.name === 'string') {
                 latestToolInMsg = b.name;
-                const inp = b.input && typeof b.input === 'object' ? b.input : undefined;
-                const qs = Array.isArray(inp?.questions)
-                  ? (inp.questions as Array<{ question?: unknown }>)
-                  : undefined;
-                const firstQ = typeof qs?.[0]?.question === 'string' ? qs[0].question : undefined;
-                const detail =
-                  firstQ ||
-                  (typeof inp?.command === 'string' && inp.command) ||
-                  (typeof inp?.file_path === 'string' && inp.file_path) ||
-                  (typeof inp?.path === 'string' && inp.path) ||
-                  (typeof inp?.pattern === 'string' && inp.pattern) ||
-                  (typeof inp?.url === 'string' && inp.url) ||
-                  undefined;
-                latestToolDetail = { name: b.name, detail };
+                lastToolRequest = describeToolRequest(
+                  b.name,
+                  b.input && typeof b.input === 'object' ? b.input : undefined,
+                );
               } else if (b.type === 'thinking') {
                 hasThinkingBlock = true;
               }
             }
             activeTool = latestToolInMsg;
-            if (latestToolDetail) {
-              lastToolUse = latestToolDetail;
-            }
             if (
               stopReason === 'tool_use' ||
               latestToolInMsg !== undefined ||
@@ -353,8 +343,9 @@ export class ClaudeAdapter {
         lastPrompt,
         previewText,
         activeTool,
-        lastToolUse,
+        lastToolRequest,
         contextTokens,
+        pendingBackgroundCount: countPendingBackgroundTasks(records),
         hasAssistantTurn,
         isMidTurn,
         isHeadlessTranscript,
@@ -446,9 +437,17 @@ export class ClaudeAdapter {
         );
         const isRunning = statusRunning || transcriptMidTurn;
 
-        let phase: SessionPhase = isWaiting
+        const backgroundTaskCount =
+          !isWaiting && !isRunning && transcript?.hasAssistantTurn
+            ? transcript.pendingBackgroundCount
+            : 0;
+        const isHeldByBackground =
+          backgroundTaskCount > 0 &&
+          nowMs - (transcript?.lastAssistantTimestampMs ?? 0) <= BACKGROUND_HOLD_MS;
+
+        const phase: SessionPhase = isWaiting
           ? 'WAITING_ACTION'
-          : isRunning
+          : isRunning || isHeldByBackground
             ? 'RUNNING'
             : transcript?.hasAssistantTurn
               ? 'READY_REVIEW'
@@ -465,14 +464,11 @@ export class ClaudeAdapter {
           } else {
             waitReason = 'permission';
           }
-          if (transcript?.lastToolUse) {
-            const { name, detail } = transcript.lastToolUse;
-            if (waitReason === 'question' && detail) {
-              pendingActionText = detail;
-            } else {
-              pendingActionText = detail
-                ? `等待授权 ${name}: ${detail}`
-                : `等待授权执行 ${name}`;
+          const request = transcript?.lastToolRequest;
+          if (request) {
+            pendingActionText = request.text;
+            if (request.waitReason !== 'permission') {
+              waitReason = request.waitReason;
             }
           } else {
             pendingActionText = waitingForText
@@ -511,6 +507,10 @@ export class ClaudeAdapter {
         const session: AgentSession = {
           id: `claude:${sessionId}`,
           rawId: sessionId,
+          hostSessionId:
+            typeof data.hostSessionId === 'string' && HOST_SESSION_ID_PATTERN.test(data.hostSessionId)
+              ? data.hostSessionId
+              : undefined,
           provider: 'claude',
           surface,
           projectName,
@@ -523,9 +523,11 @@ export class ClaudeAdapter {
           previewText: redactSecrets(transcript?.previewText || transcript?.lastPrompt || '', 220),
           activeTool: isRunning ? transcript?.activeTool : undefined,
           subagentCount: 0,
+          backgroundTaskCount: backgroundTaskCount || undefined,
           contextTokens: transcript?.contextTokens,
           pid: data.pid,
           startedAtMs,
+          turnStartedAtMs: typeof data.promptedAt === 'number' ? data.promptedAt : undefined,
           updatedAtMs: updatedAtMs || nowMs,
         };
 

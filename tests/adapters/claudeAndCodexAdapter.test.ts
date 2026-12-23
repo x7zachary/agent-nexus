@@ -540,6 +540,45 @@ describe('CodexAdapter', () => {
     expect(sessions.find((s) => s.rawId === 'th-abort')?.phase).toBe('IDLE');
   });
 
+  it('knows when the current Codex turn began, even after its first event has left the tail window', () => {
+    const codexRoot = makeTempDir('nexus-codex-turn-start-');
+    const rollout = path.join(codexRoot, 'rollout.jsonl');
+    const startedAt = Date.parse('2026-12-20T08:00:00.000Z');
+    const event = (type: string, atMs?: number) =>
+      JSON.stringify({
+        ...(atMs === undefined ? {} : { timestamp: new Date(atMs).toISOString() }),
+        type: 'event_msg',
+        payload: { type, turn_id: 't' },
+      });
+    fs.writeFileSync(
+      rollout,
+      `${[event('task_started', startedAt - 60_000), event('task_complete'), event('task_started', startedAt)].join('\n')}\n`,
+    );
+    const db = new DatabaseSync(path.join(codexRoot, 'state_5.sqlite'));
+    db.exec(`
+      CREATE TABLE threads (
+        id text PRIMARY KEY, rollout_path text NOT NULL, cwd text NOT NULL, title text NOT NULL,
+        preview text NOT NULL DEFAULT "", name text, first_user_message text NOT NULL DEFAULT "",
+        thread_source text NOT NULL DEFAULT "user", originator text NOT NULL DEFAULT "",
+        approval_mode text NOT NULL DEFAULT "on-request", archived integer NOT NULL DEFAULT 0,
+        created_at_ms integer NOT NULL DEFAULT 0, updated_at_ms integer NOT NULL DEFAULT 0
+      );
+    `);
+    db.prepare(
+      'INSERT INTO threads (id, rollout_path, cwd, title, originator, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, 1000, 2000)',
+    ).run('th', rollout, 'D:\\Work\\Game', 'Build', 'Codex Desktop');
+    db.close();
+
+    const adapter = new CodexAdapter(codexRoot);
+    expect(adapter.poll(3000)[0]).toMatchObject({ phase: 'RUNNING', turnStartedAtMs: startedAt });
+
+    fs.appendFileSync(
+      rollout,
+      `${JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', output: 'x'.repeat(70_000) } })}\n`,
+    );
+    expect(adapter.poll(4000)[0]).toMatchObject({ phase: 'RUNNING', turnStartedAtMs: startedAt });
+  });
+
   it('extracts Codex contextTokens and retains last non-null rate_limits even when trailing token_count events have null primary/secondary', () => {
     const codexRoot = makeTempDir('nexus-codex-quota-');
     const dbPath = path.join(codexRoot, 'state_5.sqlite');
@@ -942,6 +981,42 @@ describe('CodexAdapter', () => {
 
     const codexSessions = new CodexAdapter(codexRoot).poll(3000);
     expect(codexSessions.map((s) => s.rawId)).toEqual(['codex-real-3']);
+  });
+
+  it('reports which desktop session a Claude process belongs to and when its current turn began', () => {
+    const claudeRoot = makeTempDir('nexus-claude-host-id-');
+    const sessionsDir = path.join(claudeRoot, 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const nowMs = 1_797_804_830_126;
+    const hostId = 'local_11111111-1111-4111-8111-111111111111';
+    const write = (sessionId: string, extra: Record<string, unknown>) =>
+      fs.writeFileSync(
+        path.join(sessionsDir, `${sessionId}.json`),
+        JSON.stringify({
+          pid: 100,
+          sessionId,
+          cwd: 'D:\\Work\\demo-slides',
+          startedAt: nowMs - 3_600_000,
+          statusUpdatedAt: nowMs - 1000,
+          entrypoint: 'claude-desktop',
+          status: 'busy',
+          ...extra,
+        }),
+        'utf-8',
+      );
+    write('good', { hostSessionId: hostId, promptedAt: nowMs - 90_000 });
+    // The value ends up in a link, so anything but the expected shape is dropped
+    write('odd', { hostSessionId: 'local_1&x=https://example.com', promptedAt: 'yesterday' });
+    write('none', {});
+
+    const byId = new Map(
+      new ClaudeAdapter(claudeRoot, () => true).poll(nowMs).map((s) => [s.rawId, s]),
+    );
+    expect(byId.get('good')?.hostSessionId).toBe(hostId);
+    expect(byId.get('good')?.turnStartedAtMs).toBe(nowMs - 90_000);
+    expect(byId.get('odd')?.hostSessionId).toBeUndefined();
+    expect(byId.get('odd')?.turnStartedAtMs).toBeUndefined();
+    expect(byId.get('none')?.hostSessionId).toBeUndefined();
   });
 
   it('detects Claude Desktop status="waiting" and waitingFor="permission prompt" as WAITING_ACTION even after 180s mid-turn timeout', () => {

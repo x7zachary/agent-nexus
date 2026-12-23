@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_NEXUS_SETTINGS, type DashboardSnapshot } from '../../src/shared/types';
+import {
+  DEFAULT_NEXUS_SETTINGS,
+  type AgentSession,
+  type DashboardSnapshot,
+} from '../../src/shared/types';
 
 type MenuTemplateItem = {
   label?: string;
   checked?: boolean;
+  enabled?: boolean;
   click?: (item: { checked: boolean }) => void;
 };
 
@@ -126,7 +131,7 @@ vi.mock('electron', () => {
 });
 
 import { TrayManager } from '../../src/main/windows/trayManager';
-import { WindowManager } from '../../src/main/windows/windowManager';
+import { WindowManager, computeHudSnapshotSignature } from '../../src/main/windows/windowManager';
 
 function makeSnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnapshot {
   return {
@@ -189,6 +194,48 @@ describe('P0-3 hot-path throttling & tray DND fix', () => {
     expect(tray.setToolTip).toHaveBeenCalledTimes(2);
     expect(tray.setContextMenu).toHaveBeenCalledTimes(2);
     manager.dispose();
+  });
+
+  it('offers "mark all read" in the tray only when there is something finished to read', () => {
+    menuTemplates.length = 0;
+    const manager = new TrayManager({
+      onOpenDeck: () => {},
+      onUpdateSettings: () => {},
+      onAcknowledgeAll: () => {},
+      onCreateShortcut: () => {},
+      onQuit: () => {},
+    });
+    const markAllItem = () =>
+      menuTemplates[menuTemplates.length - 1].find((i) => i.label === '全部标为已阅')!;
+
+    manager.init(makeSnapshot({ counts: { waiting: 2, review: 0, running: 0, idle: 0 } }));
+    expect(markAllItem().enabled).toBe(false);
+    manager.update(makeSnapshot({ counts: { waiting: 2, review: 1, running: 0, idle: 0 } }));
+    expect(markAllItem().enabled).toBe(true);
+    manager.dispose();
+  });
+
+  it('refreshes the HUD when a prompt is folded away or raised again even though the counts are equal', () => {
+    const waiting: AgentSession = {
+      id: 'claude:w1',
+      rawId: 'w1',
+      provider: 'claude',
+      surface: 'desktop',
+      projectName: 'demo',
+      cwd: 'D:\\Work\\demo',
+      title: 'Task',
+      phase: 'WAITING_ACTION',
+      previewText: '',
+      subagentCount: 0,
+      startedAtMs: 1,
+      updatedAtMs: 1,
+    };
+    const counts = { waiting: 1, review: 0, running: 0, idle: 0 };
+    const open = computeHudSnapshotSignature(makeSnapshot({ sessions: [waiting], counts }));
+    const folded = computeHudSnapshotSignature(
+      makeSnapshot({ sessions: [{ ...waiting, snoozedUntilMs: 5000 }], counts }),
+    );
+    expect(folded).not.toBe(open);
   });
 
   it('WindowManager deduplicates identical snapshots and skips broadcasts to hidden Deck until shown', () => {

@@ -9,10 +9,33 @@ import {
   LayoutGrid,
   Minus,
   Volume2,
+  X,
 } from 'lucide-react';
 import React, { useEffect, useRef } from 'react';
-import type { DashboardSnapshot, HudDragPhase, NexusSettings } from '../../shared/types';
+import {
+  isSurfacedUrgent,
+  type DashboardSnapshot,
+  type HudDragPhase,
+  type NexusSettings,
+  type ProviderKind,
+  type SurfaceKind,
+} from '../../shared/types';
+import { stripPermissionPrefix } from '../../shared/toolRequest';
 import { NeuralOrb, type OrbMood } from '../components/NeuralOrb';
+import { describeBackgroundWork } from '../components/SessionCard';
+
+const PROVIDER_LABELS: Record<ProviderKind, string> = {
+  antigravity: 'Antigravity',
+  claude: 'Claude',
+  codex: 'Codex',
+};
+
+/** The desktop app is the usual place to work in, so only the other ones are spelled out. */
+const SURFACE_SUFFIXES: Record<SurfaceKind, string> = {
+  desktop: '',
+  terminal: ' 终端',
+  ide: ' IDE',
+};
 
 export const HUD_DRAG_THRESHOLD_PX = 5;
 
@@ -99,6 +122,7 @@ export interface HudPillViewProps {
   onUpdateSettings: (patch: Partial<NexusSettings>) => void;
   onOpenDeck: () => void;
   onToggleDeck?: () => void;
+  focusNotice?: string | null;
 }
 
 export const HudPillView: React.FC<HudPillViewProps> = ({
@@ -108,6 +132,7 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
   onUpdateSettings,
   onOpenDeck,
   onToggleDeck,
+  focusNotice,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const { counts, sessions, settings } = snapshot;
@@ -140,9 +165,7 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
 
   const urgentCount = settings.dndEnabled ? 0 : counts.waiting + counts.review;
 
-  const allUrgentSessions = settings.dndEnabled
-    ? []
-    : sessions.filter((s) => s.phase === 'WAITING_ACTION' || s.phase === 'READY_REVIEW');
+  const allUrgentSessions = settings.dndEnabled ? [] : sessions.filter(isSurfacedUrgent);
   const urgentSessions = allUrgentSessions.slice(0, 3);
   const overflowUrgentCount = Math.max(0, allUrgentSessions.length - urgentSessions.length);
 
@@ -315,13 +338,26 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
                           {item.projectName}
                         </span>
                         <span className="text-[#98a6ba] shrink-0">
-                          · {item.surface === 'terminal' ? '终端' : item.surface === 'ide' ? 'IDE' : 'App'}
+                          · {PROVIDER_LABELS[item.provider]}
+                          {SURFACE_SUFFIXES[item.surface]}
                         </span>
                       </div>
-                      <p className="m-0 mt-0.5 text-[0.8125rem] text-[#98a6ba] truncate">
+                      <p
+                        className={
+                          isWait
+                            ? 'm-0 mt-0.5 text-[0.8125rem] leading-snug text-[#c9d3e0] break-words line-clamp-2'
+                            : 'm-0 mt-0.5 text-[0.8125rem] text-[#98a6ba] truncate'
+                        }
+                      >
                         {isWait
-                          ? item.pendingActionText || '等待你点击确认或选择'
-                          : item.previewText || item.title}
+                          ? stripPermissionPrefix(item.pendingActionText ?? '') ||
+                            '等待你点击确认或选择'
+                          : [
+                              describeBackgroundWork(item.backgroundTaskCount),
+                              item.previewText || item.title,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
                       </p>
                     </div>
 
@@ -333,9 +369,13 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
                           onAcknowledge(item.id);
                         }}
                         className="inline-flex items-center justify-center w-7 h-7 rounded-md text-[#98a6ba] hover:text-[#f3f5f8] hover:bg-white/[0.08]"
-                        aria-label="标为已阅"
+                        aria-label={isWait ? '忽略本次' : '标为已阅'}
                       >
-                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        {isWait ? (
+                          <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
                       </button>
                       <button
                         type="button"
@@ -367,6 +407,19 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
                 </button>
               )}
             </motion.div>
+          </div>
+        )}
+
+        {focusNotice && (
+          <div
+            role="status"
+            className="app-no-drag flex items-start gap-1.5 px-3.5 py-2 border-b border-white/[0.08] bg-[#f59e0b]/12 text-[0.75rem] leading-snug text-[#fde68a]"
+          >
+            <AlertTriangle
+              className="w-3.5 h-3.5 mt-px shrink-0 text-[#fbbf24]"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 break-words">{focusNotice}</span>
           </div>
         )}
 

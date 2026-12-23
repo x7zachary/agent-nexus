@@ -35,6 +35,18 @@ export function formatResetCountdown(resetsAtMs: number, nowMs: number): string 
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
 }
 
+/** Readings only change while a tool is in use, so older ones need to say when they were taken. */
+const STALE_READING_MS = 30 * 60_000;
+
+export function formatDataAge(ageMs: number): string {
+  const mins = Math.max(0, Math.floor(ageMs / 60_000));
+  if (mins < 60) {
+    return `${mins} 分钟前`;
+  }
+  const hours = Math.floor(mins / 60);
+  return hours < 24 ? `${hours} 小时前` : `${Math.floor(hours / 24)} 天前`;
+}
+
 const SHORT_PROVIDER_LABELS: Record<ProviderKind, string> = {
   antigravity: 'AGY',
   claude: 'Claude',
@@ -47,14 +59,26 @@ const UNAVAILABLE_HINTS: Record<ProviderKind, string> = {
   codex: '无快照',
 };
 
-function windowToneClass(pct: number): string {
+const REFRESH_HINTS: Record<ProviderKind, string> = {
+  antigravity: '点击右侧刷新按钮可更新',
+  claude: '在终端运行一轮 Claude Code 可刷新',
+  codex: '运行一轮 Codex 可刷新',
+};
+
+function windowToneClass(pct: number, isStale: boolean): string {
   if (pct < 15) {
     return 'font-semibold text-[#fb7185]';
   }
   if (pct < 30) {
     return 'font-medium text-[#fbbf24]';
   }
-  return 'text-[#f3f5f8]';
+  return isStale ? 'text-[#98a6ba]' : 'text-[#f3f5f8]';
+}
+
+function getReadingAgeMs(quota: ProviderQuota, nowMs: number): number | undefined {
+  return typeof quota.updatedAtMs === 'number' && (quota.fiveHour || quota.weekly)
+    ? Math.max(0, nowMs - quota.updatedAtMs)
+    : undefined;
 }
 
 function pillSurfaceClass(quota: ProviderQuota): string {
@@ -73,8 +97,25 @@ function pillSurfaceClass(quota: ProviderQuota): string {
 
 function buildQuotaTooltip(quota: ProviderQuota, nowMs: number): string {
   const lines: string[] = [];
+  const ageMs = getReadingAgeMs(quota, nowMs);
+  const isOld = ageMs !== undefined && ageMs > STALE_READING_MS;
+  const resetWindows = [quota.fiveHour, quota.weekly].filter((w) => w?.resetPassed);
+  if (ageMs !== undefined) {
+    const readAt = new Date(quota.updatedAtMs!).toLocaleString('zh-CN', {
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    lines.push(`数据时间：${readAt}（${formatDataAge(ageMs)}）`);
+  }
   if (quota.detailsText) {
-    lines.push(quota.detailsText);
+    lines.push(
+      isOld || resetWindows.length > 0 ? `当时读数：${quota.detailsText}` : quota.detailsText,
+    );
+  }
+  for (const w of resetWindows) {
+    lines.push(`${w!.label} 窗口在读数之后已重置，当前余量未知`);
   }
   const winNotes: string[] = [];
   for (const w of [quota.fiveHour, quota.weekly]) {
@@ -84,6 +125,9 @@ function buildQuotaTooltip(quota: ProviderQuota, nowMs: number): string {
   }
   if (winNotes.length > 0) {
     lines.push(winNotes.join(' · '));
+  }
+  if (isOld || resetWindows.length > 0) {
+    lines.push(REFRESH_HINTS[quota.provider]);
   }
   if (quota.status === 'stale') {
     lines.push('上次缓存快照（刚才刷新未连通）');
@@ -99,13 +143,26 @@ function buildQuotaTooltip(quota: ProviderQuota, nowMs: number): string {
   return lines.join('\n');
 }
 
-function WindowSegment({ win, nowMs, showCountdown }: { win: QuotaWindow; nowMs: number; showCountdown: boolean }) {
+function WindowSegment({
+  win,
+  nowMs,
+  showCountdown,
+  isStale,
+}: {
+  win: QuotaWindow;
+  nowMs: number;
+  showCountdown: boolean;
+  isStale: boolean;
+}) {
+  if (win.resetPassed) {
+    return <span className="text-[#98a6ba]">{win.label} 未知</span>;
+  }
   const countdown =
     showCountdown && typeof win.resetsAtMs === 'number' && win.resetsAtMs > nowMs
       ? formatResetCountdown(win.resetsAtMs, nowMs)
       : '';
   return (
-    <span className={windowToneClass(win.remainingPct)}>
+    <span className={windowToneClass(win.remainingPct, isStale)}>
       {win.label} {win.remainingPct}%
       {countdown ? <span className="text-[#98a6ba] font-normal"> ({countdown})</span> : null}
     </span>
@@ -130,10 +187,13 @@ export const QuotaStrip: React.FC<QuotaStripProps> = ({ quotas, nowMs, onRefresh
       {(['antigravity', 'claude', 'codex'] as const).map((provider) => {
         const q = resolved[provider] ?? DEFAULT_PROVIDER_QUOTAS[provider];
         const hasNumbers = Boolean(q.fiveHour || q.weekly);
+        const ageMs = getReadingAgeMs(q, nowMs);
+        const isStale = ageMs !== undefined && ageMs > STALE_READING_MS;
         return (
           <div
             key={provider}
             className={pillSurfaceClass(q)}
+            data-stale={isStale}
             title={buildQuotaTooltip(q, nowMs)}
           >
             <span className="font-medium text-[#98a6ba]">{SHORT_PROVIDER_LABELS[provider]}</span>
@@ -144,6 +204,7 @@ export const QuotaStrip: React.FC<QuotaStripProps> = ({ quotas, nowMs, onRefresh
                     win={q.fiveHour}
                     nowMs={nowMs}
                     showCountdown={q.fiveHour.remainingPct < 85}
+                    isStale={isStale}
                   />
                 )}
                 {q.fiveHour && q.weekly && (
@@ -156,6 +217,7 @@ export const QuotaStrip: React.FC<QuotaStripProps> = ({ quotas, nowMs, onRefresh
                     win={q.weekly}
                     nowMs={nowMs}
                     showCountdown={!q.fiveHour && q.weekly.remainingPct < 85}
+                    isStale={isStale}
                   />
                 )}
               </span>
@@ -165,6 +227,9 @@ export const QuotaStrip: React.FC<QuotaStripProps> = ({ quotas, nowMs, onRefresh
               <span className="text-[#64748b]">
                 {q.status === 'loading' ? '刷新中…' : UNAVAILABLE_HINTS[provider]}
               </span>
+            )}
+            {isStale && (
+              <span className="text-[0.75rem] text-[#98a6ba]">· {formatDataAge(ageMs)}</span>
             )}
           </div>
         );

@@ -24,6 +24,8 @@ import { redactSecrets } from '../security/redact';
 interface PersistedState {
   ackWatermarks: Record<string, number>;
   ackTurnMarkers?: Record<string, string>;
+  /** Absent in files from versions that also recorded an ack when the user merely jumped to a prompt. */
+  waitAcksAreDismissals?: boolean;
   quotas?: Partial<ProviderQuotasMap>;
   settings: NexusSettings;
 }
@@ -50,6 +52,21 @@ export interface AckRollbackToken {
 export interface StateStoreOptions {
   /** Hold candidate READY_REVIEW transitions in RUNNING for this duration to absorb inter-step / queued-message handoffs. */
   readyReviewSettleMs?: number;
+}
+
+/** One open prompt, followed from the moment it appears until it is answered or replaced. */
+interface WaitEpisode {
+  startedAtMs: number;
+  /** How the adapter recognises this prompt; absent until the disk state has caught up with a hook. */
+  identity?: string;
+  /** Identity of the prompt this one replaced, which the disk may keep reporting for a moment. */
+  staleIdentity?: string;
+  /** The exact request as named by the hook; the transcript tail can only guess at it. */
+  detailText?: string;
+  detailReason?: AgentSession['waitReason'];
+  alerted?: boolean;
+  dismissed?: boolean;
+  snoozedUntilMs?: number;
 }
 
 interface PendingReadyReviewRecord {
@@ -89,6 +106,10 @@ export function mergeField<T>(
 const HOOK_GRACE_WINDOW_MS = 4500;
 const POST_STOP_DB_FLUSH_GRACE_MS = 650;
 const PENDING_CWD_HOOK_TTL_MS = 10_000;
+/** A prompt the user jumped to but left open is raised again after this long. */
+export const WAITING_REMINDER_MS = 60_000;
+/** The disk poll and the hook report the same prompt within this window of each other. */
+const SAME_PROMPT_WINDOW_MS = 3000;
 const MAX_WATERMARK_AGE_MS = 30 * 24 * 3600 * 1000;
 const MAX_RETAINED_WATERMARKS = 300;
 
@@ -125,6 +146,38 @@ function normalizePathKey(p: string): string {
   return path.normalize(p).replace(/[\\/]+$/, '').toLowerCase();
 }
 
+function createAlert(
+  session: AgentSession,
+  phase: AlertEvent['phase'],
+  nowMs: number,
+): AlertEvent {
+  return {
+    sessionId: session.id,
+    provider: session.provider,
+    surface: session.surface,
+    projectName: session.projectName,
+    title: session.title,
+    phase,
+    waitReason: session.waitReason,
+    summaryText:
+      (phase === 'WAITING_ACTION'
+        ? session.pendingActionText || session.previewText
+        : session.previewText) || session.title,
+    timestampMs: nowMs,
+  };
+}
+
+function isTurnActive(phase: SessionPhase): boolean {
+  return phase === 'RUNNING' || phase === 'WAITING_ACTION';
+}
+
+function getWaitIdentity(item: AgentSession): string | undefined {
+  // Antigravity's step counter can keep moving while the same prompt is open, so go by its wording
+  return item.provider === 'antigravity'
+    ? `${item.waitReason ?? ''}:${item.pendingActionText ?? ''}`
+    : item.turnMarker;
+}
+
 export class StateStore {
   private readonly persistPath: string;
   private readonly readyReviewSettleMs: number;
@@ -135,6 +188,7 @@ export class StateStore {
   private readonly observedActiveIds = new Set<string>();
   private readonly hookOverrides = new Map<string, HookOverrideRecord>();
   private readonly pendingReadyReviews = new Map<string, PendingReadyReviewRecord>();
+  private readonly waitEpisodes = new Map<string, WaitEpisode>();
   private readonly contextTokenMeta = new Map<string, FieldCandidate<number>>();
   private readonly pendingCwdHooks = new Map<
     string,
@@ -155,6 +209,11 @@ export class StateStore {
     return this.pendingReadyReviews.size > 0;
   }
 
+  /** The turn has just ended; it is about to be announced unless something resumes it. */
+  public isSettlingReview(sessionId: string): boolean {
+    return this.pendingReadyReviews.has(sessionId);
+  }
+
   private loadPersisted(): void {
     try {
       if (!fs.existsSync(this.persistPath)) {
@@ -172,6 +231,14 @@ export class StateStore {
         for (const [k, v] of Object.entries(raw.ackTurnMarkers)) {
           if (typeof v === 'string' && v) {
             this.ackTurnMarkers.set(k, v);
+          }
+        }
+      }
+      if (!raw.waitAcksAreDismissals) {
+        for (const [id, marker] of Array.from(this.ackTurnMarkers.entries())) {
+          if (marker.startsWith('wait:')) {
+            this.ackTurnMarkers.delete(id);
+            this.ackWatermarks.delete(id);
           }
         }
       }
@@ -236,6 +303,7 @@ export class StateStore {
       const data: PersistedState = {
         ackWatermarks: Object.fromEntries(this.ackWatermarks.entries()),
         ackTurnMarkers: Object.fromEntries(this.ackTurnMarkers.entries()),
+        waitAcksAreDismissals: true,
         quotas: persistedQuotas,
         settings: this.settings,
       };
@@ -270,6 +338,25 @@ export class StateStore {
         ? redactSecrets(session.pendingActionText, 180)
         : undefined,
     };
+  }
+
+  private trackWaitEpisode(item: AgentSession, nowMs: number): WaitEpisode {
+    const identity = item.phase === 'WAITING_ACTION' ? getWaitIdentity(item) : undefined;
+    let episode = this.waitEpisodes.get(item.id);
+    const replaced =
+      identity !== undefined && episode?.identity !== undefined && identity !== episode.identity;
+    if (!episode || replaced) {
+      episode = { startedAtMs: nowMs };
+      this.waitEpisodes.set(item.id, episode);
+    }
+    if (identity !== undefined && identity !== episode.staleIdentity) {
+      episode.identity = identity;
+    }
+    if (episode.snoozedUntilMs !== undefined && nowMs >= episode.snoozedUntilMs) {
+      episode.snoozedUntilMs = undefined;
+      episode.alerted = false;
+    }
+    return episode;
   }
 
   public ingestSnapshot(
@@ -341,6 +428,17 @@ export class StateStore {
         }
       }
 
+      let episode: WaitEpisode | undefined;
+      if (effectivePhase === 'WAITING_ACTION') {
+        episode = this.trackWaitEpisode(item, nowMs);
+        if (episode.detailText) {
+          pendingActionText = episode.detailText;
+          waitReason = episode.detailReason ?? waitReason;
+        }
+      } else {
+        this.waitEpisodes.delete(item.id);
+      }
+
       const watermark = this.ackWatermarks.get(item.id) ?? 0;
       const lastAckMarker = this.ackTurnMarkers.get(item.id);
       const markerUnchanged = Boolean(
@@ -385,7 +483,7 @@ export class StateStore {
         } else if (effectivePhase === 'WAITING_ACTION') {
           this.pendingReadyReviews.delete(item.id);
           const effectiveTs = override ? override.appliedAtMs : item.updatedAtMs;
-          if (effectiveTs <= watermark || markerUnchanged) {
+          if (effectiveTs <= watermark || markerUnchanged || episode?.dismissed) {
             if (item.updatedAtMs > watermark) {
               this.ackWatermarks.set(item.id, item.updatedAtMs);
               dirtyPersist = true;
@@ -455,9 +553,11 @@ export class StateStore {
       }
 
       const unreadSinceMs =
-        effectivePhase === 'WAITING_ACTION' || effectivePhase === 'READY_REVIEW'
-          ? existing?.unreadSinceMs ?? nowMs
-          : undefined;
+        effectivePhase === 'WAITING_ACTION'
+          ? episode?.startedAtMs ?? nowMs
+          : effectivePhase === 'READY_REVIEW'
+            ? existing?.unreadSinceMs ?? nowMs
+            : undefined;
 
       const mergedCtx = mergeField(this.contextTokenMeta.get(item.id), {
         value: item.contextTokens,
@@ -476,44 +576,38 @@ export class StateStore {
         pendingActionText: effectivePhase === 'WAITING_ACTION' ? pendingActionText : undefined,
         previewText,
         activeTool: effectivePhase === 'RUNNING' ? activeTool : undefined,
+        turnStartedAtMs:
+          item.turnStartedAtMs ??
+          (existing && !isTurnActive(existing.phase) && isTurnActive(effectivePhase)
+            ? nowMs
+            : existing?.turnStartedAtMs),
         unreadSinceMs,
+        snoozedUntilMs: effectivePhase === 'WAITING_ACTION' ? episode?.snoozedUntilMs : undefined,
       };
 
       this.sessions.set(item.id, merged);
 
-      if (effectivePhase === 'WAITING_ACTION' || effectivePhase === 'READY_REVIEW') {
+      if (effectivePhase === 'WAITING_ACTION' && episode) {
+        this.alertedTokens.delete(item.id);
+        if (!episode.alerted && episode.snoozedUntilMs === undefined) {
+          episode.alerted = true;
+          alerts.push(createAlert(merged, 'WAITING_ACTION', nowMs));
+        }
+      } else if (effectivePhase === 'READY_REVIEW') {
         const effectiveTs = override ? override.appliedAtMs : merged.updatedAtMs;
         // Key READY_REVIEW dedup token by turnMarker (or stable unreadSinceMs) so post-completion mtime touches never re-alert
-        const tokenIdentity =
-          effectivePhase === 'READY_REVIEW' && !override
-            ? merged.turnMarker || `unread:${merged.unreadSinceMs ?? effectiveTs}`
-            : String(effectiveTs);
-        const token = `${effectivePhase}:${merged.waitReason ?? ''}:${merged.pendingActionText ?? ''}:${tokenIdentity}`;
+        const tokenIdentity = override
+          ? String(effectiveTs)
+          : merged.turnMarker || `unread:${merged.unreadSinceMs ?? effectiveTs}`;
+        const token = `READY_REVIEW:${tokenIdentity}`;
         const prevToken = this.alertedTokens.get(item.id);
         if (prevToken !== token) {
           this.alertedTokens.set(item.id, token);
-          if (effectivePhase === 'READY_REVIEW') {
-            this.observedActiveIds.delete(item.id);
-          }
+          this.observedActiveIds.delete(item.id);
           const alreadyAlertedViaStopHook =
-            effectivePhase === 'READY_REVIEW' &&
-            !override &&
-            Boolean(prevToken && prevToken.startsWith('hook:READY_REVIEW:'));
+            !override && Boolean(prevToken && prevToken.startsWith('hook:READY_REVIEW:'));
           if (!alreadyAlertedViaStopHook) {
-            alerts.push({
-              sessionId: merged.id,
-              provider: merged.provider,
-              surface: merged.surface,
-              projectName: merged.projectName,
-              title: merged.title,
-              phase: effectivePhase,
-              waitReason: merged.waitReason,
-              summaryText:
-                (effectivePhase === 'WAITING_ACTION'
-                  ? merged.pendingActionText || merged.previewText
-                  : merged.previewText) || merged.title,
-              timestampMs: nowMs,
-            });
+            alerts.push(createAlert(merged, 'READY_REVIEW', nowMs));
           }
         }
       }
@@ -531,6 +625,7 @@ export class StateStore {
           this.sessions.delete(id);
           this.hookOverrides.delete(id);
           this.pendingReadyReviews.delete(id);
+          this.waitEpisodes.delete(id);
           this.observedActiveIds.delete(id);
           this.contextTokenMeta.delete(id);
         }
@@ -618,6 +713,41 @@ export class StateStore {
       ? redactSecrets(event.previewText, 220)
       : existing?.previewText || '';
 
+    let alreadyAlerted = false;
+    if (event.phase === 'WAITING_ACTION') {
+      const known = this.waitEpisodes.get(id);
+      if (
+        event.pendingActionIsGeneric &&
+        known &&
+        (existing?.phase === 'WAITING_ACTION' || known.dismissed)
+      ) {
+        // The generic notification trails the actual request by several seconds and says less about it
+        return null;
+      }
+      const detailText = event.pendingActionIsGeneric ? undefined : pendingActionText;
+      const isSamePrompt =
+        existing?.phase === 'WAITING_ACTION' &&
+        known !== undefined &&
+        nowMs - known.startedAtMs <= SAME_PROMPT_WINDOW_MS &&
+        (known.detailText === undefined || known.detailText === detailText);
+      if (isSamePrompt) {
+        alreadyAlerted = Boolean(known.alerted);
+        known.detailText = detailText;
+        known.detailReason = event.waitReason;
+        known.alerted = true;
+      } else {
+        this.waitEpisodes.set(id, {
+          startedAtMs: nowMs,
+          staleIdentity: known?.identity ?? known?.staleIdentity,
+          detailText,
+          detailReason: event.waitReason,
+          alerted: true,
+        });
+      }
+    } else {
+      this.waitEpisodes.delete(id);
+    }
+
     const deferReadyReview = event.phase === 'READY_REVIEW' && this.readyReviewSettleMs > 0;
     if (deferReadyReview) {
       this.hookOverrides.delete(id);
@@ -662,60 +792,79 @@ export class StateStore {
       this.contextTokenMeta.set(id, mergedCtx);
     }
 
+    const episode =
+      effectiveHookPhase === 'WAITING_ACTION' ? this.waitEpisodes.get(id) : undefined;
+
     const updated: AgentSession = {
+      ...existing,
       id,
       rawId: resolvedRawId,
       provider: event.provider,
       surface: event.surface ?? existing?.surface ?? 'terminal',
       projectName,
-      projectId: existing?.projectId,
       cwd,
       title: redactSecrets(event.title || existing?.title || projectName, 120),
       phase: effectiveHookPhase,
-      turnMarker: existing?.turnMarker,
       waitReason: effectiveHookPhase === 'WAITING_ACTION' ? event.waitReason : undefined,
       pendingActionText:
         effectiveHookPhase === 'WAITING_ACTION' ? pendingActionText : undefined,
       previewText,
       activeTool: effectiveHookPhase === 'RUNNING' ? event.activeTool : undefined,
       subagentCount: existing?.subagentCount ?? 0,
+      backgroundTaskCount: undefined,
       contextTokens: mergedCtx?.value ?? event.contextTokens ?? existing?.contextTokens,
       pid: event.pid ?? existing?.pid,
       startedAtMs: existing?.startedAtMs ?? nowMs,
+      turnStartedAtMs:
+        event.phase === 'RUNNING' && !(existing && isTurnActive(existing.phase))
+          ? nowMs
+          : existing?.turnStartedAtMs,
       updatedAtMs: nowMs,
       unreadSinceMs:
-        effectiveHookPhase === 'WAITING_ACTION' || effectiveHookPhase === 'READY_REVIEW'
-          ? existing?.unreadSinceMs ?? nowMs
-          : undefined,
+        effectiveHookPhase === 'WAITING_ACTION'
+          ? episode?.startedAtMs ?? nowMs
+          : effectiveHookPhase === 'READY_REVIEW'
+            ? existing?.unreadSinceMs ?? nowMs
+            : undefined,
+      snoozedUntilMs: episode?.snoozedUntilMs,
     };
 
     this.sessions.set(id, updated);
 
-    if (effectiveHookPhase === 'WAITING_ACTION' || effectiveHookPhase === 'READY_REVIEW') {
-      if (effectiveHookPhase === 'READY_REVIEW') {
-        this.observedActiveIds.delete(id);
-      }
-      const token = `hook:${effectiveHookPhase}:${updated.waitReason ?? ''}:${updated.pendingActionText ?? ''}:${nowMs}`;
+    if (effectiveHookPhase === 'WAITING_ACTION') {
+      this.alertedTokens.delete(id);
+      return alreadyAlerted ? null : createAlert(updated, 'WAITING_ACTION', nowMs);
+    }
+    if (effectiveHookPhase === 'READY_REVIEW') {
+      this.observedActiveIds.delete(id);
+      const token = `hook:READY_REVIEW:${nowMs}`;
       if (this.alertedTokens.get(id) !== token) {
         this.alertedTokens.set(id, token);
-        return {
-          sessionId: id,
-          provider: updated.provider,
-          surface: updated.surface,
-          projectName: updated.projectName,
-          title: updated.title,
-          phase: effectiveHookPhase,
-          waitReason: updated.waitReason,
-          summaryText:
-            (effectiveHookPhase === 'WAITING_ACTION'
-              ? updated.pendingActionText || updated.previewText
-              : updated.previewText) || updated.title,
-          timestampMs: nowMs,
-        };
+        return createAlert(updated, 'READY_REVIEW', nowMs);
       }
     }
 
     return null;
+  }
+
+  /** The user went to look at an open prompt: hold the reminder back, but keep counting it as waiting. */
+  public snoozeWaiting(sessionId: string, nowMs = Date.now()): boolean {
+    return this.setWaitingSnooze(sessionId, nowMs + WAITING_REMINDER_MS);
+  }
+
+  public clearWaitingSnooze(sessionId: string): boolean {
+    return this.setWaitingSnooze(sessionId, undefined);
+  }
+
+  private setWaitingSnooze(sessionId: string, snoozedUntilMs: number | undefined): boolean {
+    const session = this.sessions.get(sessionId);
+    const episode = this.waitEpisodes.get(sessionId);
+    if (session?.phase !== 'WAITING_ACTION' || !episode) {
+      return false;
+    }
+    episode.snoozedUntilMs = snoozedUntilMs;
+    this.sessions.set(sessionId, { ...session, snoozedUntilMs });
+    return true;
   }
 
   public acknowledgeSessionWithRollback(sessionId: string): AckRollbackToken | null {
@@ -742,12 +891,17 @@ export class StateStore {
     this.hookOverrides.delete(sessionId);
     this.pendingReadyReviews.delete(sessionId);
     if (existing && (existing.phase === 'READY_REVIEW' || existing.phase === 'WAITING_ACTION')) {
+      const episode = this.waitEpisodes.get(sessionId);
+      if (episode) {
+        episode.dismissed = true;
+      }
       this.sessions.set(sessionId, {
         ...existing,
         phase: 'IDLE',
         waitReason: undefined,
         pendingActionText: undefined,
         unreadSinceMs: undefined,
+        snoozedUntilMs: undefined,
       });
     }
     this.savePersisted();
@@ -777,6 +931,10 @@ export class StateStore {
     if (token.prevOverride) {
       this.hookOverrides.set(sessionId, { ...token.prevOverride });
     }
+    const episode = this.waitEpisodes.get(sessionId);
+    if (episode) {
+      episode.dismissed = false;
+    }
     const current = this.sessions.get(sessionId);
     if (!current || current.phase === 'IDLE') {
       this.sessions.set(sessionId, {
@@ -795,9 +953,10 @@ export class StateStore {
     this.acknowledgeSessionWithRollback(sessionId);
   }
 
+  /** Marks finished sessions as read. Open prompts stay: they still need an answer. */
   public acknowledgeAll(): void {
     for (const [id, session] of this.sessions.entries()) {
-      if (session.phase === 'READY_REVIEW' || session.phase === 'WAITING_ACTION') {
+      if (session.phase === 'READY_REVIEW') {
         const override = this.hookOverrides.get(id);
         const mark = Math.max(session.updatedAtMs, override?.appliedAtMs ?? 0);
         this.ackWatermarks.set(id, mark);
@@ -809,8 +968,6 @@ export class StateStore {
         this.sessions.set(id, {
           ...session,
           phase: 'IDLE',
-          waitReason: undefined,
-          pendingActionText: undefined,
           unreadSinceMs: undefined,
         });
       }

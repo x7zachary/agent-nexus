@@ -325,6 +325,53 @@ describe('hookServer + bridge scripts online takeover and offline 150ms fallback
     expect(agyElapsed).toBeLessThan(1500);
   });
 
+  it('keeps the exact permission request when the generic notification follows, and explains questions and plans', async () => {
+    const root = makeTempDir();
+    const store = new StateStore(path.join(root, 'state.json'));
+    const alerts: string[] = [];
+    const server = await startHookServer(store, {
+      preferredPort: 0,
+      portFilePath: path.join(root, '.agent-nexus-port.json'),
+      onAlert: (alert) => alerts.push(alert.summaryText),
+    });
+    const post = (event: string, body: Record<string, unknown>) =>
+      fetch(`http://127.0.0.1:${server.port}/api/events/claude?event=${event}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Nexus-Token': server.token,
+          'X-Claude-Entrypoint': 'claude-desktop',
+        },
+        body: JSON.stringify({ cwd: 'D:\\Work\\demo', entrypoint: 'claude-desktop', ...body }),
+      });
+    try {
+      await post('PermissionRequest', {
+        session_id: 'p1',
+        tool_name: 'Bash',
+        tool_input: { command: 'npm run deploy' },
+      });
+      await post('Notification', {
+        session_id: 'p1',
+        notification_type: 'permission_prompt',
+        message: 'Claude needs your permission',
+      });
+      expect(store.getSessionById('claude:p1')?.pendingActionText).toBe('等待授权 Bash: npm run deploy');
+      expect(alerts).toEqual(['等待授权 Bash: npm run deploy']);
+
+      await post('PermissionRequest', {
+        session_id: 'p2',
+        tool_name: 'AskUserQuestion',
+        tool_input: { questions: [{ question: '用哪个方案？' }] },
+      });
+      expect(store.getSessionById('claude:p2')).toMatchObject({
+        waitReason: 'question',
+        pendingActionText: '用哪个方案？',
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
   it('executes installHooks() generated command strings directly in real powershell.exe and cmd.exe, blocks browser Origin CSRF, ignores Claude idle_prompt, and suppresses subagent Stop cards', async () => {
     const root = makeTempDir();
     const store = new StateStore(path.join(root, 'state.json'));
