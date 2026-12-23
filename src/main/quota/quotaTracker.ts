@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
-import type { ProviderQuota, QuotaWindow } from '../../shared/types';
+import os from 'node:os';
+import path from 'node:path';
+import type { ProviderKind, ProviderQuota, QuotaWindow } from '../../shared/types';
 
 function hashFingerprint(raw: string): string {
   return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 12);
@@ -126,7 +128,7 @@ export function parseAgyUsageJson(rawJson: string, nowMs = Date.now()): Provider
         if (winStr.includes('week') || winStr.includes('7d')) {
           weekly = { key: 'weekly', label: '周', remainingPct, resetsAtMs };
         } else if (winStr.includes('5h') || winStr.includes('five') || winStr.includes('hour')) {
-          fiveHour = { key: '5h', label: '5h', remainingPct, resetsAtMs };
+          fiveHour = { key: '5h', label: '5H', remainingPct, resetsAtMs };
         }
       }
 
@@ -198,7 +200,7 @@ export function parseAgyUsageJson(rawJson: string, nowMs = Date.now()): Provider
 
     const detailLines = groups.map((g) => {
       const segs: string[] = [];
-      if (g.fiveHour) segs.push(`5h 剩${g.fiveHour.remainingPct}%`);
+      if (g.fiveHour) segs.push(`5H 剩${g.fiveHour.remainingPct}%`);
       if (g.weekly) segs.push(`周 剩${g.weekly.remainingPct}%`);
       return `${g.name}: ${segs.join(' · ')}`;
     });
@@ -272,7 +274,7 @@ export function parseClaudeStatusLineQuota(
   if (fh && typeof fh.used_percentage === 'number') {
     fiveHour = {
       key: '5h',
-      label: '5h',
+      label: '5H',
       remainingPct: clampPct(100 - fh.used_percentage),
       resetsAtMs: parseEpochSecResetMs(fh.resets_at),
     };
@@ -296,8 +298,8 @@ export function parseClaudeStatusLineQuota(
       : '';
   const detailParts: string[] = [];
   if (modelName) detailParts.push(`模型: ${modelName}`);
-  if (fiveHour) detailParts.push(`5h 窗口剩余 ${fiveHour.remainingPct}%`);
-  if (weekly) detailParts.push(`7d 窗口剩余 ${weekly.remainingPct}%`);
+  if (fiveHour) detailParts.push(`5H 窗口剩余 ${fiveHour.remainingPct}%`);
+  if (weekly) detailParts.push(`7D 窗口剩余 ${weekly.remainingPct}%`);
 
   return {
     quota: normalizeQuotaForNow(
@@ -354,7 +356,7 @@ export function parseClaudeCachedUsageQuota(
   if (fh && fhUsed !== undefined) {
     fiveHour = {
       key: '5h',
-      label: '5h',
+      label: '5H',
       remainingPct: clampPct(100 - fhUsed),
       resetsAtMs: parseIsoResetMs(fh.resets_at) ?? parseEpochSecResetMs(fh.resets_at),
     };
@@ -385,8 +387,8 @@ export function parseClaudeCachedUsageQuota(
       : fallbackUpdatedAtMs ?? nowMs;
 
   const detailParts: string[] = [];
-  if (fiveHour) detailParts.push(`5h 窗口剩余 ${fiveHour.remainingPct}%`);
-  if (weekly) detailParts.push(`7d 窗口剩余 ${weekly.remainingPct}%`);
+  if (fiveHour) detailParts.push(`5H 窗口剩余 ${fiveHour.remainingPct}%`);
+  if (weekly) detailParts.push(`7D 窗口剩余 ${weekly.remainingPct}%`);
 
   return normalizeQuotaForNow(
     {
@@ -423,7 +425,7 @@ export function parseCodexRateLimits(
     const isShort = winMins <= 360;
     const win: QuotaWindow = {
       key: isShort ? '5h' : 'weekly',
-      label: isShort ? '5h' : winMins >= 20_000 ? '月' : '周',
+      label: isShort ? '5H' : winMins >= 20_000 ? '月' : '周',
       remainingPct: clampPct(100 - primary.used_percent),
       resetsAtMs: parseEpochSecResetMs(primary.resets_at),
     };
@@ -535,14 +537,126 @@ export async function defaultRunAgyUsageJson(): Promise<string> {
   throw lastErr ?? new Error('agy CLI not found');
 }
 
-export interface AgyQuotaPollerOptions {
+/** What `claude` needs to answer "how much is left" once and exit, without starting a turn. */
+export interface ClaudeUsageExecSpec extends AgyExecSpec {
+  env: NodeJS.ProcessEnv;
+  input: string;
+}
+
+export function buildClaudeUsageExecSpec(
+  bin: string,
+  parentEnv: NodeJS.ProcessEnv,
+): ClaudeUsageExecSpec {
+  const args = [
+    '-p',
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--no-session-persistence',
+    '--safe-mode',
+    // The CLI refuses to look up usage while CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is set, so
+    // leave the user's settings out of this one process and turn the other traffic off below
+    '--setting-sources=',
+  ];
+  const isCmd = bin.toLowerCase().endsWith('.cmd');
+  return {
+    file: isCmd ? 'cmd.exe' : bin,
+    args: isCmd ? ['/d', '/s', '/c', `${bin} ${args.join(' ')}`] : args,
+    verbatim: isCmd,
+    env: {
+      // Nexus may itself have been started from inside a Claude session
+      ...Object.fromEntries(
+        Object.entries(parentEnv).filter(([key]) => !/^(CLAUDE|ANTHROPIC)/i.test(key)),
+      ),
+      DISABLE_TELEMETRY: '1',
+      DISABLE_ERROR_REPORTING: '1',
+      DISABLE_GROWTHBOOK: '1',
+      DISABLE_AUTOUPDATER: '1',
+    },
+    input: `${JSON.stringify({
+      type: 'control_request',
+      request_id: 'usage',
+      request: { subtype: 'get_usage', skip_behaviors: true },
+    })}\n`,
+  };
+}
+
+function execClaudeUsageCommand(bin: string): Promise<string> {
+  const spec = buildClaudeUsageExecSpec(bin, process.env);
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      spec.file,
+      spec.args,
+      {
+        cwd: os.tmpdir(),
+        env: spec.env,
+        timeout: 15_000,
+        windowsHide: true,
+        windowsVerbatimArguments: spec.verbatim,
+        maxBuffer: 1_048_576,
+      },
+      (err, stdout) => (err ? reject(err) : resolve(stdout)),
+    );
+    // A binary that never started reports that through the callback above
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(spec.input);
+  });
+}
+
+export async function defaultRunClaudeUsage(): Promise<string> {
+  const candidates =
+    process.platform === 'win32'
+      ? ['claude.exe', path.join(os.homedir(), '.local', 'bin', 'claude.exe'), 'claude.cmd']
+      : ['claude'];
+  let lastErr: unknown;
+  for (const bin of candidates) {
+    try {
+      return await execClaudeUsageCommand(bin);
+    } catch (err: unknown) {
+      lastErr = err;
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw err;
+      }
+    }
+  }
+  throw lastErr ?? new Error('claude CLI not found');
+}
+
+export function parseClaudeUsageReply(raw: string, nowMs = Date.now()): ProviderQuota | null {
+  for (const line of raw.split('\n')) {
+    try {
+      const message = JSON.parse(line) as {
+        type?: string;
+        response?: { response?: { rate_limits?: unknown } };
+      };
+      const limits = message.response?.response?.rate_limits;
+      if (message.type === 'control_response' && limits && typeof limits === 'object') {
+        return parseClaudeCachedUsageQuota({ utilization: limits, fetchedAtMs: nowMs }, nowMs);
+      }
+    } catch {
+      // Other output on stdout is not the reply
+    }
+  }
+  return null;
+}
+
+export interface QuotaPollerOptions {
   runner?: () => Promise<string>;
   minCooldownMs?: number;
   initialQuota?: ProviderQuota;
   onQuota: (quota: ProviderQuota) => void;
 }
 
-export class AgyQuotaPoller {
+interface QuotaSource {
+  provider: ProviderKind;
+  runner: () => Promise<string>;
+  parse: (raw: string, nowMs: number) => ProviderQuota | null;
+}
+
+class CliQuotaPoller {
+  private readonly source: QuotaSource;
   private readonly runner: () => Promise<string>;
   private readonly minCooldownMs: number;
   private readonly onQuota: (quota: ProviderQuota) => void;
@@ -550,8 +664,9 @@ export class AgyQuotaPoller {
   private lastAttemptAtMs = 0;
   private lastGood: ProviderQuota | null = null;
 
-  constructor(options: AgyQuotaPollerOptions) {
-    this.runner = options.runner ?? defaultRunAgyUsageJson;
+  constructor(source: QuotaSource, options: QuotaPollerOptions) {
+    this.source = source;
+    this.runner = options.runner ?? source.runner;
     this.minCooldownMs = options.minCooldownMs ?? 180_000;
     this.onQuota = options.onQuota;
     if (options.initialQuota && (options.initialQuota.fiveHour || options.initialQuota.weekly)) {
@@ -578,14 +693,14 @@ export class AgyQuotaPoller {
       this.onQuota(
         this.lastGood
           ? { ...this.lastGood, status: 'loading' }
-          : { provider: 'antigravity', status: 'loading' },
+          : { provider: this.source.provider, status: 'loading' },
       );
     }
 
     const task = (async (): Promise<ProviderQuota | null> => {
       try {
         const raw = await this.runner();
-        const parsed = parseAgyUsageJson(raw, nowMs ?? Date.now());
+        const parsed = this.source.parse(raw, nowMs ?? Date.now());
         if (parsed) {
           this.lastGood = parsed;
           this.onQuota(parsed);
@@ -602,7 +717,10 @@ export class AgyQuotaPoller {
         return stale;
       }
 
-      const unavail: ProviderQuota = { provider: 'antigravity', status: 'unavailable' };
+      const unavail: ProviderQuota = {
+        provider: this.source.provider,
+        status: 'unavailable',
+      };
       this.onQuota(unavail);
       return null;
     })();
@@ -611,5 +729,23 @@ export class AgyQuotaPoller {
       this.inFlight = null;
     });
     return this.inFlight;
+  }
+}
+
+export class AgyQuotaPoller extends CliQuotaPoller {
+  constructor(options: QuotaPollerOptions) {
+    super(
+      { provider: 'antigravity', runner: defaultRunAgyUsageJson, parse: parseAgyUsageJson },
+      options,
+    );
+  }
+}
+
+export class ClaudeQuotaPoller extends CliQuotaPoller {
+  constructor(options: QuotaPollerOptions) {
+    super(
+      { provider: 'claude', runner: defaultRunClaudeUsage, parse: parseClaudeUsageReply },
+      options,
+    );
   }
 }

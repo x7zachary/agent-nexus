@@ -187,7 +187,7 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
     .map(({ count, noun }) => `+${count} 项${noun}`)
     .join(' ');
 
-  const quotaReadings = getHudQuotaReadings(snapshot);
+  const quotaReadings = getHudQuotaReadings(snapshot.quotas);
 
   const compactBrand =
     settings.dndEnabled || counts.waiting + counts.review + counts.running >= 10;
@@ -425,21 +425,22 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
           </div>
         )}
 
-        {/* What each tool in use has left, on its own line because the capsule has no room for it */}
+        {/* What each tool has left, on its own line because the capsule has no room for it */}
         {quotaReadings.length > 0 && (
-          <div className="app-drag flex items-center justify-between gap-2 px-3 h-[26px] border-b border-white/[0.06] text-[0.75rem] tabular-nums whitespace-nowrap">
-            {quotaReadings.map(({ provider, label, remainingPct, ageText }) => (
+          <div className="app-drag flex flex-wrap items-center justify-between gap-x-3 px-3 py-1 border-b border-white/[0.06] text-[0.75rem] tabular-nums whitespace-nowrap">
+            {quotaReadings.map(({ provider, label, remainingPct, resetText, ageText }) => (
               <span
                 key={provider}
                 role="img"
-                aria-label={`${SHORT_PROVIDER_LABELS[provider]} ${label} 额度剩余 ${remainingPct}%${ageText ? `（${ageText}）` : ''}`}
+                aria-label={`${SHORT_PROVIDER_LABELS[provider]} ${label} 额度剩余 ${remainingPct}%${resetText ? `，${resetText} 重置` : ''}${ageText ? `（${ageText}）` : ''}`}
                 className="text-[#98a6ba]"
               >
                 {SHORT_PROVIDER_LABELS[provider]}{' '}
                 <span className={quotaToneClass(remainingPct, Boolean(ageText))}>
                   {label} {remainingPct}%
                 </span>
-                {ageText && ` ${ageText.replace(' ', '')}`}
+                {resetText && ` ${resetText} 重置`}
+                {ageText && ` · ${ageText.replace(' ', '')}`}
               </span>
             ))}
           </div>

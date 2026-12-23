@@ -976,7 +976,7 @@ describe('StateStore cold-start anti-thundering-herd and 4-phase transitions', (
     store.updateProviderQuota({
       provider: 'claude',
       status: 'ok',
-      fiveHour: { key: '5h', label: '5h', remainingPct: 42 },
+      fiveHour: { key: '5h', label: '5H', remainingPct: 42 },
       accountFingerprint: 'claude:acct-a',
       updatedAtMs: t0 + 50_000,
     });

@@ -41,7 +41,7 @@ npm run pack
    - **严禁**在 HUD 胶囊内直接做 `PermissionRequest` 远程「允许/拒绝」阻塞审批（截断文本存在误授权风险且阻塞原生终端交互）；审批一律跳转回原生宿主窗口完成。
 3. **Hook 与性能红线**：
    - **严禁**挂载 Antigravity `PreToolUse` 或全量 `PostToolUse (*)`（每次工具调用都会同步冷启 `node.exe` 拖慢 Agent 执行）；外部注入的 bridge 脚本必须复制到稳定本地目录，不直接指向易漂移的 `asar.unpacked` 或开发目录。
-   - **严禁**把 `agy.exe usage --json`（耗时 1~3s）塞入高频主轮询；必须单飞异步、带冷却且 `windowsHide: true`。
+   - **严禁**把 `agy.exe usage --json`（耗时 1~3s）塞入高频主轮询；必须单飞异步、带冷却且 `windowsHide: true`。Claude 余量同理：只经官方 `claude` CLI 的 `get_usage` 查询（不发起对话、不读凭据），不得改成直接请求接口。
    - **严禁**对 SQLite 持有常驻长连接（Windows 文件共享语义会阻塞上游 DB 轮转/删除），也严禁为计算上下文体积去扫全量数 MB 日志（复用尾部 `48KB~64KB` 读取缓存）。
 4. **交付卫生**：
    - 修改后务必执行 `npm run check` 验证；未实跑绝不宣称通过。

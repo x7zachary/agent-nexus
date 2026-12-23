@@ -28,7 +28,7 @@ import {
   uninstallHooks,
 } from './hooks/hookInstaller';
 import { startHookServer, type RunningHookServer } from './hooks/hookServer';
-import { AgyQuotaPoller } from './quota/quotaTracker';
+import { AgyQuotaPoller, ClaudeQuotaPoller } from './quota/quotaTracker';
 import { jumpToSession } from './windows/sessionJump';
 import { TrayManager } from './windows/trayManager';
 import { Win32Bridge } from './windows/win32Bridge';
@@ -165,6 +165,23 @@ async function bootstrapApp(): Promise<void> {
     initialQuota: store.getQuotas().antigravity,
     onQuota: (q) => {
       store.updateProviderQuota(q);
+      pushSnapshot();
+    },
+  });
+
+  const claudeQuotaPoller = new ClaudeQuotaPoller({
+    // Just under the 5 minute timer below, so timer jitter never skips a turn
+    minCooldownMs: 4 * 60_000,
+    initialQuota: store.getQuotas().claude,
+    onQuota: (q) => {
+      // Readings also arrive through the status line and the CLI's own cache: a failed query
+      // must not wipe those
+      if (!q.fiveHour && !q.weekly) return;
+      store.updateProviderQuota({
+        ...q,
+        accountFingerprint:
+          q.accountFingerprint ?? claudeAdapter.getLatestQuota()?.accountFingerprint,
+      });
       pushSnapshot();
     },
   });
@@ -628,7 +645,7 @@ async function bootstrapApp(): Promise<void> {
   ipcMain.handle('nexus:createDesktopShortcut', () => handleCreateShortcut());
   ipcMain.handle('nexus:refreshQuotas', async () => {
     runPollPass(false);
-    await agyQuotaPoller.refresh(true);
+    await Promise.all([agyQuotaPoller.refresh(true), claudeQuotaPoller.refresh(true)]);
   });
 
   // Global hotkey Alt+Shift+A
@@ -670,16 +687,24 @@ async function bootstrapApp(): Promise<void> {
   if (!process.env.NEXUS_SMOKE_EXIT_MS) {
     quotaStartupTimer = setTimeout(() => {
       void agyQuotaPoller.refresh(false);
+      void claudeQuotaPoller.refresh(false);
     }, 2000);
 
+    // The HUD shows both all the time, so keep idle tools current too, only less often
+    let quotaTicks = 0;
     quotaIntervalTimer = setInterval(() => {
-      const hasActiveAgy = store
+      quotaTicks++;
+      const isQuarterHour = quotaTicks % 3 === 0;
+      const claudeInUse = store
         .getSessions()
-        .some((s) => s.provider === 'antigravity' && s.phase !== 'IDLE');
-      if (hasActiveAgy) {
+        .some((s) => s.provider === 'claude' && s.phase !== 'IDLE');
+      if (claudeInUse || isQuarterHour) {
+        void claudeQuotaPoller.refresh(false);
+      }
+      if (isQuarterHour) {
         void agyQuotaPoller.refresh(false);
       }
-    }, 15 * 60_000);
+    }, 5 * 60_000);
   }
 
   if (process.env.NEXUS_SMOKE_EXIT_MS) {

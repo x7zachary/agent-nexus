@@ -14,7 +14,7 @@ export const HUD_WIDTH = 356;
 export const HUD_COLLAPSED_HEIGHT = 54;
 export const HUD_MINI_WIDTH = 54;
 export const HUD_MINI_HEIGHT = 44;
-export const HUD_MAX_HEIGHT = 400;
+export const HUD_MAX_HEIGHT = 424;
 export const HUD_IDLE_OPACITY = 0.78;
 export const HUD_HOVER_OPACITY = 0.98;
 const SNAP_THRESHOLD_PX = 26;
@@ -67,7 +67,7 @@ export function computeHudSnapshotSignature(snapshot: DashboardSnapshot): string
     settings,
     deckVisible: Boolean(deckVisible),
     hudAutoExpanded: Boolean(hudAutoExpanded),
-    quotaReadings: getHudQuotaReadings(snapshot),
+    quotaReadings: getHudQuotaReadings(snapshot.quotas),
     topUrgent,
   });
 }

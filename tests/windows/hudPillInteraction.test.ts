@@ -205,7 +205,7 @@ describe('HudPillView minimize button, bidirectional Deck toggle & mini-orb poin
         antigravity: {
           provider: 'antigravity',
           status: 'ok',
-          fiveHour: { key: '5h', label: '5h', remainingPct: 9 },
+          fiveHour: { key: '5h', label: '5H', remainingPct: 9 },
         },
         claude: { provider: 'claude', status: 'unavailable' },
         codex: { provider: 'codex', status: 'unavailable' },
@@ -222,7 +222,7 @@ describe('HudPillView minimize button, bidirectional Deck toggle & mini-orb poin
       }),
     );
 
-    expect(html).toContain('aria-label="AGY 5h 额度剩余 9%"');
+    expect(html).toContain('aria-label="AGY 5H 额度剩余 9%"');
     expect(html).toContain('text-[0.75rem]');
     expect(html).toContain('w-6 h-6');
   });

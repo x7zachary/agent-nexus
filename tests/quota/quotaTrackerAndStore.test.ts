@@ -5,11 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StateStore } from '../../src/main/core/stateStore';
 import {
   AgyQuotaPoller,
+  ClaudeQuotaPoller,
   buildAgyExecSpec,
+  buildClaudeUsageExecSpec,
   normalizeQuotaForNow,
   parseAgyUsageJson,
   parseClaudeCachedUsageQuota,
   parseClaudeStatusLineQuota,
+  parseClaudeUsageReply,
   parseCodexRateLimits,
 } from '../../src/main/quota/quotaTracker';
 
@@ -203,6 +206,83 @@ describe('quotaTracker parsers, expiry rollover, single-flight poller, and State
     expect(exeSpec.args).toEqual(['usage', '--json']);
   });
 
+  // What claude 2.1.337 answers to a get_usage request, cut down to the parts that matter
+  const claudeUsageReply = (rateLimits: unknown): string =>
+    [
+      JSON.stringify({ type: 'system', subtype: 'ui_invalidate' }),
+      JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: 'usage',
+          response: { rate_limits_available: true, rate_limits: rateLimits },
+        },
+      }),
+      '',
+    ].join('\n');
+
+  it('reads what is left and when it resets from the Claude CLI usage reply', () => {
+    const now = Date.parse('2026-12-23T17:00:00Z');
+    const quota = parseClaudeUsageReply(
+      claudeUsageReply({
+        five_hour: { utilization: 53, resets_at: '2026-12-23T19:50:00+00:00' },
+        seven_day: { utilization: 41, resets_at: '2026-12-24T13:00:00+00:00' },
+        seven_day_opus: null,
+      }),
+      now,
+    );
+    expect(quota).toMatchObject({
+      provider: 'claude',
+      status: 'ok',
+      updatedAtMs: now,
+      fiveHour: { label: '5H', remainingPct: 47, resetsAtMs: Date.parse('2026-12-23T19:50:00Z') },
+      weekly: { remainingPct: 59, resetsAtMs: Date.parse('2026-12-24T13:00:00Z') },
+    });
+    // The CLI answers "success" with no limits when it was not allowed to ask for them
+    expect(parseClaudeUsageReply(claudeUsageReply(null), now)).toBeNull();
+    expect(parseClaudeUsageReply('not json', now)).toBeNull();
+  });
+
+  it('keeps the last Claude reading and its time when the CLI cannot answer', async () => {
+    const seen: string[] = [];
+    let reply = claudeUsageReply({ five_hour: { utilization: 53 } });
+    const poller = new ClaudeQuotaPoller({
+      runner: async () => reply,
+      onQuota: (q) => seen.push(`${q.provider}:${q.status}:${q.fiveHour?.remainingPct}`),
+    });
+    await poller.refresh(false, 1_000_000);
+    reply = claudeUsageReply(null);
+    const stale = await poller.refresh(false, 9_000_000);
+    expect(seen).toEqual(['claude:ok:47', 'claude:stale:47']);
+    expect(stale?.updatedAtMs).toBe(1_000_000);
+  });
+
+  it('asks the Claude CLI without starting a turn, saving a session, or inheriting another session', () => {
+    const spec = buildClaudeUsageExecSpec('claude.exe', {
+      PATH: 'x',
+      CLAUDE_CODE_SESSION_ID: 'parent',
+      ANTHROPIC_BASE_URL: 'http://parent',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    });
+    expect(spec.file).toBe('claude.exe');
+    expect(spec.args).toContain('--no-session-persistence');
+    expect(spec.args).toContain('--safe-mode');
+    expect(JSON.parse(spec.input)).toMatchObject({
+      type: 'control_request',
+      request: { subtype: 'get_usage' },
+    });
+    expect(spec.env).toEqual({
+      PATH: 'x',
+      DISABLE_TELEMETRY: '1',
+      DISABLE_ERROR_REPORTING: '1',
+      DISABLE_GROWTHBOOK: '1',
+      DISABLE_AUTOUPDATER: '1',
+    });
+    const cmdSpec = buildClaudeUsageExecSpec('claude.cmd', {});
+    expect(cmdSpec.file).toBe('cmd.exe');
+    expect(cmdSpec.args[3]).toMatch(/^claude\.cmd -p /);
+  });
+
   it('persists quotas across StateStore restarts, normalizes expired persisted quotas, and preserves contextTokens across hook overrides', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-qstore-'));
     tempDirs.push(dir);
@@ -390,7 +470,7 @@ describe('quotaTracker parsers, expiry rollover, single-flight poller, and State
     store1.updateProviderQuota({
       provider: 'antigravity',
       status: 'stale',
-      fiveHour: { key: '5h', label: '5h', remainingPct: 100 },
+      fiveHour: { key: '5h', label: '5H', remainingPct: 100 },
       weekly: { key: 'weekly', label: '周', remainingPct: 74 },
       updatedAtMs: tOld,
     });

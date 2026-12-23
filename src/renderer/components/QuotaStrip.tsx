@@ -7,7 +7,12 @@ import {
   type ProviderQuotasMap,
   type QuotaWindow,
 } from '../../shared/types';
-import { SHORT_PROVIDER_LABELS, STALE_READING_MS, formatDataAge } from '../../shared/hudQuota';
+import {
+  SHORT_PROVIDER_LABELS,
+  STALE_READING_MS,
+  formatDataAge,
+  formatResetTime,
+} from '../../shared/hudQuota';
 
 export function formatContextTokens(tokens: number): string {
   const safe = Math.max(0, Math.round(tokens));
@@ -20,31 +25,15 @@ export function formatContextTokens(tokens: number): string {
   return `${safe}`;
 }
 
-export function formatResetCountdown(resetsAtMs: number, nowMs: number): string {
-  const diffMs = Math.max(0, resetsAtMs - nowMs);
-  const totalMins = Math.max(1, Math.ceil(diffMs / 60_000));
-  if (totalMins < 60) {
-    return `${totalMins}m`;
-  }
-  const totalHours = Math.floor(totalMins / 60);
-  const remMins = totalMins % 60;
-  if (totalHours < 24) {
-    return remMins > 0 ? `${totalHours}h ${remMins}m` : `${totalHours}h`;
-  }
-  const days = Math.floor(totalHours / 24);
-  const remHours = totalHours % 24;
-  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
-}
-
 const UNAVAILABLE_HINTS: Record<ProviderKind, string> = {
   antigravity: '待刷新',
-  claude: '待CLI刷新',
+  claude: '待刷新',
   codex: '无快照',
 };
 
 const REFRESH_HINTS: Record<ProviderKind, string> = {
   antigravity: '点击右侧刷新按钮可更新',
-  claude: '在终端运行一轮 Claude Code 可刷新',
+  claude: '点击右侧刷新按钮可更新',
   codex: '运行一轮 Codex 可刷新',
 };
 
@@ -103,7 +92,7 @@ function buildQuotaTooltip(quota: ProviderQuota, nowMs: number): string {
   const winNotes: string[] = [];
   for (const w of [quota.fiveHour, quota.weekly]) {
     if (w && typeof w.resetsAtMs === 'number' && w.resetsAtMs > nowMs) {
-      winNotes.push(`${w.label} 重置倒计时: ${formatResetCountdown(w.resetsAtMs, nowMs)}`);
+      winNotes.push(`${w.label} 重置时间：${formatResetTime(w.resetsAtMs, nowMs)}`);
     }
   }
   if (winNotes.length > 0) {
@@ -116,7 +105,7 @@ function buildQuotaTooltip(quota: ProviderQuota, nowMs: number): string {
     lines.push('上次缓存快照（刚才刷新未连通）');
   } else if (!quota.fiveHour && !quota.weekly && quota.status !== 'ok') {
     if (quota.provider === 'claude') {
-      lines.push('在终端运行一轮 Claude Code 后自动同步 5h / 7d 订阅余量');
+      lines.push('点击右侧刷新按钮通过 Claude Code CLI 获取当前配额');
     } else if (quota.provider === 'antigravity') {
       lines.push('点击右侧刷新按钮调用 agy usage --json 获取当前配额');
     } else {
@@ -129,25 +118,27 @@ function buildQuotaTooltip(quota: ProviderQuota, nowMs: number): string {
 function WindowSegment({
   win,
   nowMs,
-  showCountdown,
+  showReset,
   isStale,
 }: {
   win: QuotaWindow;
   nowMs: number;
-  showCountdown: boolean;
+  showReset: boolean;
   isStale: boolean;
 }) {
   if (win.resetPassed) {
     return <span className="text-[#98a6ba]">{win.label} 未知</span>;
   }
-  const countdown =
-    showCountdown && typeof win.resetsAtMs === 'number' && win.resetsAtMs > nowMs
-      ? formatResetCountdown(win.resetsAtMs, nowMs)
+  const resetText =
+    showReset && typeof win.resetsAtMs === 'number' && win.resetsAtMs > nowMs
+      ? formatResetTime(win.resetsAtMs, nowMs)
       : '';
   return (
     <span className={windowToneClass(win.remainingPct, isStale)}>
       {win.label} {win.remainingPct}%
-      {countdown ? <span className="text-[#98a6ba] font-normal"> ({countdown})</span> : null}
+      {resetText ? (
+        <span className="text-[#98a6ba] font-normal"> ({resetText} 重置)</span>
+      ) : null}
     </span>
   );
 }
@@ -186,7 +177,7 @@ export const QuotaStrip: React.FC<QuotaStripProps> = ({ quotas, nowMs, onRefresh
                   <WindowSegment
                     win={q.fiveHour}
                     nowMs={nowMs}
-                    showCountdown={q.fiveHour.remainingPct < 85}
+                    showReset={q.fiveHour.remainingPct < 85}
                     isStale={isStale}
                   />
                 )}
@@ -199,7 +190,7 @@ export const QuotaStrip: React.FC<QuotaStripProps> = ({ quotas, nowMs, onRefresh
                   <WindowSegment
                     win={q.weekly}
                     nowMs={nowMs}
-                    showCountdown={!q.fiveHour && q.weekly.remainingPct < 85}
+                    showReset={!q.fiveHour && q.weekly.remainingPct < 85}
                     isStale={isStale}
                   />
                 )}

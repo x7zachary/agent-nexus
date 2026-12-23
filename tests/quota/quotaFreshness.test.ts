@@ -14,9 +14,9 @@ function reading(ageMs: number, overrides: Partial<ProviderQuota> = {}): Provide
   return {
     provider: 'claude',
     status: 'ok',
-    fiveHour: { key: '5h', label: '5h', remainingPct: 98, resetsAtMs: NOW + HOUR },
+    fiveHour: { key: '5h', label: '5H', remainingPct: 98, resetsAtMs: NOW + HOUR },
     weekly: { key: 'weekly', label: '周', remainingPct: 71, resetsAtMs: NOW + 50 * HOUR },
-    detailsText: '5h 剩98% · 周 剩71%',
+    detailsText: '5H 剩98% · 周 剩71%',
     updatedAtMs: NOW - ageMs,
     ...overrides,
   };
@@ -41,7 +41,7 @@ describe('how old a quota reading is', () => {
 
   it('stays out of the way while the reading is fresh', () => {
     const html = render(reading(10 * MIN));
-    expect(html).toContain('5h 98%');
+    expect(html).toContain('5H 98%');
     expect(html).toContain('data-stale="false"');
     expect(html.replace(/ title="[^"]*"/g, '')).not.toContain('分钟前');
   });
@@ -53,7 +53,7 @@ describe('how old a quota reading is', () => {
     expect(html).toContain('>· 8 小时前</span>');
     expect(html).toContain('周 71%');
     // The breakdown in the tooltip belongs to that moment as well
-    expect(html).toContain('当时读数：5h 剩98% · 周 剩71%');
+    expect(html).toContain('当时读数：5H 剩98% · 周 剩71%');
   });
 
   it('keeps warning about a low window even when the reading is old', () => {
@@ -69,7 +69,7 @@ describe('how old a quota reading is', () => {
 
 describe('a window that has reset since the reading', () => {
   const passed = reading(8 * HOUR, {
-    fiveHour: { key: '5h', label: '5h', remainingPct: 12, resetsAtMs: NOW - HOUR },
+    fiveHour: { key: '5h', label: '5H', remainingPct: 12, resetsAtMs: NOW - HOUR },
   });
 
   it('is marked by the tracker', () => {
@@ -80,11 +80,11 @@ describe('a window that has reset since the reading', () => {
 
   it('is shown as unknown instead of a made-up 100%', () => {
     const html = render(passed);
-    expect(html).toContain('5h 未知');
-    expect(html).not.toContain('5h 100%');
+    expect(html).toContain('5H 未知');
+    expect(html).not.toContain('5H 100%');
     expect(html).toContain('周 71%');
-    expect(html).toContain('5h 窗口在读数之后已重置，当前余量未知');
-    expect(html).toContain('在终端运行一轮 Claude Code 可刷新');
+    expect(html).toContain('5H 窗口在读数之后已重置，当前余量未知');
+    expect(html).toContain('点击右侧刷新按钮可更新');
   });
 
   it('does not turn a pill red because of what the window held before the reset', () => {

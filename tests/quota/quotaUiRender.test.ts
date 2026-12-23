@@ -1,7 +1,8 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { QuotaStrip, formatContextTokens, formatResetCountdown } from '../../src/renderer/components/QuotaStrip';
+import { QuotaStrip, formatContextTokens } from '../../src/renderer/components/QuotaStrip';
+import { formatResetTime } from '../../src/shared/hudQuota';
 import { SessionCard } from '../../src/renderer/components/SessionCard';
 import { CommandDeckView } from '../../src/renderer/views/CommandDeckView';
 import { HudPillView } from '../../src/renderer/views/HudPillView';
@@ -34,12 +35,9 @@ function makeSession(overrides: Partial<AgentSession>): AgentSession {
 describe('QuotaStrip, CommandDeckView, HudPillView, and SessionCard context load UI', () => {
   const nowMs = 1_800_000_060_000;
 
-  it('formats token counts and reset countdowns cleanly', () => {
+  it('formats token counts cleanly', () => {
     expect(formatContextTokens(84_210)).toBe('84k');
     expect(formatContextTokens(517_468)).toBe('517k');
-    expect(formatResetCountdown(nowMs + 42 * 60_000, nowMs)).toBe('42m');
-    expect(formatResetCountdown(nowMs + (2 * 60 + 10) * 60_000, nowMs)).toBe('2h 10m');
-    expect(formatResetCountdown(nowMs + (4 * 24 + 11) * 3_600_000, nowMs)).toBe('4d 11h');
   });
 
   it('renders QuotaStrip inside CommandDeckView with 5h/weekly windows, coral <15% warning, and unavailable fallback', () => {
@@ -47,14 +45,14 @@ describe('QuotaStrip, CommandDeckView, HudPillView, and SessionCard context load
       antigravity: {
         provider: 'antigravity',
         status: 'ok',
-        fiveHour: { key: '5h', label: '5h', remainingPct: 81, resetsAtMs: nowMs + 57 * 60_000 },
+        fiveHour: { key: '5h', label: '5H', remainingPct: 81, resetsAtMs: nowMs + 57 * 60_000 },
         weekly: { key: 'weekly', label: '周', remainingPct: 22, resetsAtMs: nowMs + 107 * 3_600_000 },
-        detailsText: 'Gemini Models: 5h 剩81% · 周 剩22%\nClaude and GPT models: 5h 剩100% · 周 剩100%',
+        detailsText: 'Gemini Models: 5H 剩81% · 周 剩22%\nClaude and GPT models: 5H 剩100% · 周 剩100%',
       },
       claude: {
         provider: 'claude',
         status: 'ok',
-        fiveHour: { key: '5h', label: '5h', remainingPct: 12, resetsAtMs: nowMs + 25 * 60_000 },
+        fiveHour: { key: '5h', label: '5H', remainingPct: 12, resetsAtMs: nowMs + 25 * 60_000 },
         weekly: { key: 'weekly', label: '周', remainingPct: 88 },
       },
       codex: {
@@ -93,13 +91,12 @@ describe('QuotaStrip, CommandDeckView, HudPillView, and SessionCard context load
     );
 
     expect(html).toContain('AGY');
-    expect(html).toContain('5h 81%');
+    expect(html).toContain('5H 81%');
     expect(html).toContain('周 22%');
-    expect(html).toContain('5h 12%');
+    expect(html).toContain('5H 12%');
     expect(html).toContain('#fb7185');
     expect(html).toContain('刷新配额余量');
 
-    // Unavailable Claude specifically renders 待CLI刷新
     const unavailHtml = renderToStaticMarkup(
       React.createElement(QuotaStrip, {
         quotas: DEFAULT_PROVIDER_QUOTAS,
@@ -107,7 +104,7 @@ describe('QuotaStrip, CommandDeckView, HudPillView, and SessionCard context load
         onRefresh: () => {},
       }),
     );
-    expect(unavailHtml).toContain('待CLI刷新');
+    expect(unavailHtml).toContain('待刷新');
   });
 
   it('renders SessionCard single-turn Ctx badge across normal (<180k), amber (180k-299k), and coral (>=300k) tiers', () => {
@@ -157,17 +154,24 @@ describe('QuotaStrip, CommandDeckView, HudPillView, and SessionCard context load
     expect(coralHtml).toContain('/compact');
   });
 
-  it('shows the HudPillView quota line only for a provider with a RUNNING or WAITING_ACTION session', () => {
+  it('shows the HudPillView quota line whether or not the tool is in use right now', () => {
+    const resetsAtMs = Date.now() + 90 * 60_000;
+    const label = `Claude 5H 额度剩余 9%，${formatResetTime(resetsAtMs, Date.now())} 重置`;
     const lowClaudeQuotas: ProviderQuotasMap = {
       ...DEFAULT_PROVIDER_QUOTAS,
       claude: {
         provider: 'claude',
         status: 'ok',
-        fiveHour: { key: '5h', label: '5h', remainingPct: 9 },
+        fiveHour: {
+          key: '5h',
+          label: '5H',
+          remainingPct: 9,
+          resetsAtMs,
+        },
       },
     };
 
-    // 1. Claude only has an IDLE session -> HUD stays quiet
+    // 1. Claude only has an IDLE session -> its quota is still there to plan by
     const idleSnap: DashboardSnapshot = {
       sessions: [makeSession({ phase: 'IDLE', provider: 'claude' })],
       settings: DEFAULT_NEXUS_SETTINGS,
@@ -190,7 +194,7 @@ describe('QuotaStrip, CommandDeckView, HudPillView, and SessionCard context load
         onOpenDeck: () => {},
       }),
     );
-    expect(quietHud).not.toContain('9%');
+    expect(quietHud).toContain(`aria-label="${label}"`);
     expect(quietHud).toContain('>Nexus<');
 
     // 2. Claude has an active RUNNING session -> HUD names the tool and window, on its own line so the 356px capsule keeps its layout
@@ -208,7 +212,7 @@ describe('QuotaStrip, CommandDeckView, HudPillView, and SessionCard context load
         onOpenDeck: () => {},
       }),
     );
-    expect(alertHud).toContain('aria-label="Claude 5h 额度剩余 9%"');
+    expect(alertHud).toContain(`aria-label="${label}"`);
     expect(alertHud).toContain('whitespace-nowrap');
     expect(alertHud).toContain('>Nexus<');
 
@@ -223,6 +227,7 @@ describe('QuotaStrip, CommandDeckView, HudPillView, and SessionCard context load
             summaryLabel: '团队/按量',
             detailsText: 'Gemini Models: pay-as-you-go overages managed by your administrator.',
           },
+          claude: { provider: 'claude', status: 'ok', summaryLabel: '已连通' },
         },
         nowMs,
         onRefresh: () => {},
