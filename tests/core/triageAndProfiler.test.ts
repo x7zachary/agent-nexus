@@ -76,7 +76,7 @@ describe('P0-4 PollProfiler, HUD overflow indicator & CommandDeck triage view', 
     expect(summary.total.max).toBe(92);
   });
 
-  it('HudPillView renders +N overflow footer when urgent tasks exceed 3', () => {
+  it('HudPillView overflow footer says whether the hidden tasks wait for approval or for reading', () => {
     const sessions = [1, 2, 3, 4, 5].map((n) =>
       makeSession({
         id: `claude:u-${n}`,
@@ -99,7 +99,20 @@ describe('P0-4 PollProfiler, HUD overflow indicator & CommandDeck triage view', 
     expect(html).toContain('Proj1');
     expect(html).toContain('Proj3');
     expect(html).not.toContain('Proj4');
-    expect(html).toContain('+2 项待处理 · 展开指挥舱');
+    expect(html).toContain('+2 项待阅 · 展开指挥舱');
+
+    const mixedHtml = renderToStaticMarkup(
+      React.createElement(HudPillView, {
+        snapshot: makeSnapshot(
+          sessions.map((s, i) => (i === 3 ? { ...s, phase: 'WAITING_ACTION' as const } : s)),
+        ),
+        onFocusWindow: () => {},
+        onAcknowledge: () => {},
+        onUpdateSettings: () => {},
+        onOpenDeck: () => {},
+      }),
+    );
+    expect(mixedHtml).toContain('+1 项待办 +1 项待阅 · 展开指挥舱');
   });
 
   it('CommandDeckView defaults to noise-reduced triage view: sorts longest-waiting first, collapses RUNNING when urgent items exist, and renders focusNotice', () => {

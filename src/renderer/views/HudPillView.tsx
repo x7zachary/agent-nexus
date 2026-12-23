@@ -167,7 +167,18 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
 
   const allUrgentSessions = settings.dndEnabled ? [] : sessions.filter(isSurfacedUrgent);
   const urgentSessions = allUrgentSessions.slice(0, 3);
-  const overflowUrgentCount = Math.max(0, allUrgentSessions.length - urgentSessions.length);
+  const overflowUrgentSessions = allUrgentSessions.slice(3);
+  const overflowUrgentCount = overflowUrgentSessions.length;
+  const overflowWaitingCount = overflowUrgentSessions.filter(
+    (s) => s.phase === 'WAITING_ACTION',
+  ).length;
+  const overflowLabel = [
+    { count: overflowWaitingCount, noun: '待办' },
+    { count: overflowUrgentCount - overflowWaitingCount, noun: '待阅' },
+  ]
+    .filter(({ count }) => count > 0)
+    .map(({ count, noun }) => `+${count} 项${noun}`)
+    .join(' ');
 
   const lowActiveQuotaPct = (() => {
     if (!snapshot.quotas) return undefined;
@@ -402,7 +413,7 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
                   onClick={() => (onToggleDeck ?? onOpenDeck)()}
                   className="w-full flex items-center justify-between px-3.5 py-2 text-[0.75rem] font-medium text-[#98a6ba] hover:text-[#f3f5f8] hover:bg-white/[0.06] cursor-pointer"
                 >
-                  <span>+{overflowUrgentCount} 项待处理 · 展开指挥舱</span>
+                  <span>{overflowLabel} · 展开指挥舱</span>
                   <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               )}

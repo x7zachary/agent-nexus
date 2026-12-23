@@ -79,7 +79,7 @@ describe('HUD rows for prompts the user already jumped to', () => {
     ]);
     expect(html).not.toContain('Alpha');
     expect(html).toContain('Delta');
-    expect(html).not.toContain('项待处理 · 展开指挥舱');
+    expect(html).not.toContain('· 展开指挥舱');
     expect(html).toContain('待办 4');
   });
 });
