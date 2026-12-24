@@ -95,6 +95,9 @@ async function jumpBySessionLink(
     return { outcome: 'arrived', last };
   }
   let canReadVisibleSession = Boolean(last.activeId);
+  // The address names only the session in the main pane. One that is open beside it or in a window of
+  // its own shows up in the window title alone, which several sessions can share.
+  const titleProvesArrival = titleIsUnique || !last.titleShown;
 
   const waitUntilVisible = async (
     timeoutMs: number,
@@ -107,7 +110,7 @@ async function jumpBySessionLink(
       }
       last = await deps.focus({ ...target, activeOnly: true, selectOnly: true });
       canReadVisibleSession = canReadVisibleSession || Boolean(last.activeId);
-      if (last.selectedItem) {
+      if (last.selectedItem || (titleProvesArrival && last.titleShown)) {
         return 'arrived';
       }
     }

@@ -744,6 +744,14 @@ function Get-WindowLeadTitle([string]$winTitle) {
     return $winTitle.Trim()
 }
 
+# Claude names a window after the session that has the focus in it, followed by the app name in the main window
+function Test-ClaudeWindowShowsTitle([string]$winTitle, [string]$title) {
+    $wanted = $title.Trim()
+    if (-not $wanted) { return $false }
+    $shown = $winTitle.Trim() -replace '\s+[-—–]\s+Claude$', ''
+    return $shown.Equals($wanted, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
 function Select-AppConversationItem([IntPtr]$hWnd, [string]$winTitle, [string]$targetTitle, [string]$projectName, [string]$rawId, [string]$provider, [string]$hostSessionId, [bool]$activeOnly) {
     if (-not $script:uiaLoaded -or $hWnd -eq [IntPtr]::Zero) {
         return @{ selected = $false; selectionPath = 'none' }
@@ -1321,6 +1329,16 @@ function Focus-TargetWindow($req) {
         }
     }
 
+    $titleShown = $false
+    if ($surface -eq 'desktop' -and $provider -eq 'claude') {
+        foreach ($w in $candidates) {
+            if ((Test-WindowHostEligible $surface $provider $w.ExeName $w.Title $false $false) -and (Test-ClaudeWindowShowsTitle $w.Title $title)) {
+                $titleShown = $true
+                break
+            }
+        }
+    }
+
     $bestTitleShort = [string]$bestWin.Title
     if ($bestTitleShort.Length -gt 80) {
         $bestTitleShort = $bestTitleShort.Substring(0, 80)
@@ -1334,6 +1352,7 @@ function Focus-TargetWindow($req) {
         matchScore = [int]$matched.score
         selectionPath = [string]$selectionPath
         activeId = [string]$activeId
+        titleShown = [bool]$titleShown
     }
 }
 
@@ -1408,6 +1427,7 @@ while ($true) {
                 $resp.matchScore = [int]$res.matchScore
                 $resp.selectionPath = [string]$res.selectionPath
                 $resp.activeId = [string]$res.activeId
+                $resp.titleShown = [bool]$res.titleShown
             }
             'inspectForeground' {
                 $res = Get-ForegroundConversation $req.watched
@@ -1480,6 +1500,7 @@ while ($true) {
             'selfTestConversationLookup' {
                 $resp.ok = $true
                 $resp.conversationId = [string](Get-ConversationIdFromUrl ([string]$req.url) ([string]$req.provider))
+                $resp.titleShown = [bool](Test-ClaudeWindowShowsTitle ([string]$req.windowTitle) ([string]$req.title))
                 $resp.distinctRows = [int](Get-DistinctRowCount $req.rows)
             }
             'createShortcut' {

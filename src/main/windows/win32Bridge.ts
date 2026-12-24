@@ -51,6 +51,8 @@ export interface FocusResult {
   selectionPath: string;
   /** ID of the visible conversation, 'none' when the app shows something else, '' when unreadable. */
   activeId: string;
+  /** A Claude window has the target's title, which is that of the session with the focus in it. */
+  titleShown: boolean;
 }
 
 export class TtsDebouncer {
@@ -420,6 +422,7 @@ export class Win32Bridge {
       matchScore,
       selectionPath,
       activeId,
+      titleShown: res.titleShown === true,
     };
   }
 
@@ -548,12 +551,15 @@ export class Win32Bridge {
   public async selfTestConversationLookup(params: {
     provider?: ProviderKind;
     url?: string;
+    windowTitle?: string;
+    title?: string;
     rows?: Array<{ top: number; height: number }>;
-  }): Promise<{ ok: boolean; conversationId: string; distinctRows: number }> {
+  }): Promise<{ ok: boolean; conversationId: string; titleShown: boolean; distinctRows: number }> {
     const res = await this.callRpc({ cmd: 'selfTestConversationLookup', ...params }, 5000);
     return {
       ok: res.ok === true,
       conversationId: typeof res.conversationId === 'string' ? res.conversationId : '',
+      titleShown: res.titleShown === true,
       distinctRows: typeof res.distinctRows === 'number' ? res.distinctRows : -1,
     };
   }

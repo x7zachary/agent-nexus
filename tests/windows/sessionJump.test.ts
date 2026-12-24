@@ -29,10 +29,16 @@ const TWIN = makeSession({ id: 'claude:s2', rawId: 's2', hostSessionId: OTHER_ID
 
 /** A desktop app whose visible conversation changes only through a link or a click, with a fake clock. */
 class FakeDesktop implements SessionJumpDeps {
+  /** The one in the page address: the main pane, or undefined when the page says nothing. */
   public shown: string | undefined;
+  /** What the window title says, which follows the pane that has the focus. */
+  public windowTitle: string | undefined;
+  public titles: Record<string, string> = { [TARGET_ID]: 'Same title', [OTHER_ID]: 'Other title' };
   public hasWindow = true;
   public linkOpens: (url: string) => string | undefined = () => undefined;
   public titleClickOpens: string | undefined;
+  /** Side by side with other sessions: the link moves the focus, while the address stays as it is. */
+  public linkFocusesTitle: string | undefined;
   public links: string[] = [];
   public calls: FocusTarget[] = [];
   public clock = 0;
@@ -55,7 +61,13 @@ class FakeDesktop implements SessionJumpDeps {
       this.hasWindow = true;
       this.pendingShown = null;
     }
-    const base = { matchedExe: 'claude', matchedTitle: '', matchScore: 1 };
+    const windowTitle = this.windowTitle ?? this.titles[this.shown ?? ''];
+    const base = {
+      matchedExe: 'claude',
+      matchedTitle: '',
+      matchScore: 1,
+      titleShown: this.hasWindow && target.title !== undefined && target.title === windowTitle,
+    };
     if (!this.hasWindow) {
       return { ...base, focused: false, selectedItem: false, selectionPath: 'no_window', activeId: '' };
     }
@@ -71,6 +83,7 @@ class FakeDesktop implements SessionJumpDeps {
 
   public openExternal = async (url: string): Promise<void> => {
     this.links.push(url);
+    this.windowTitle = this.linkFocusesTitle ?? this.windowTitle;
     const id = this.linkOpens(url);
     if (id) {
       this.pendingShown = { atMs: this.clock + this.switchDelayMs, id };
@@ -112,6 +125,7 @@ describe('jumping to a Claude desktop session by its ID', () => {
 
   it('reports a miss instead of guessing between equal titles', async () => {
     const app = new FakeDesktop(OTHER_ID);
+    app.titles[OTHER_ID] = 'Same title';
     app.titleClickOpens = OTHER_ID;
     const result = await jumpToSession(makeSession(), [makeSession(), TWIN], app);
     expect(result.outcome).toBe('missed');
@@ -139,6 +153,41 @@ describe('jumping to a Claude desktop session by its ID', () => {
     const unreadable = () => new FakeDesktop(undefined);
     expect((await jumpToSession(makeSession(), [makeSession()], unreadable())).outcome).toBe('arrived');
     expect((await jumpToSession(makeSession(), [makeSession(), TWIN], unreadable())).outcome).toBe('missed');
+  });
+
+  it('recognizes a session that has the focus beside another one, whose ID the address carries', async () => {
+    const app = new FakeDesktop(OTHER_ID);
+    app.windowTitle = 'Same title';
+    app.titleClickOpens = OTHER_ID;
+    const result = await jumpToSession(makeSession(), [makeSession()], app);
+
+    expect(result.outcome).toBe('arrived');
+    // The link is exact, so it goes out even though the title already looks right
+    expect(app.links).toHaveLength(1);
+    // Clicking the sidebar would replace what the user has open in the main pane
+    expect(app.titleClicks).toBe(0);
+    expect(app.clock).toBeLessThan(400);
+  });
+
+  it('recognizes a session in a window of its own, which has no address, without a long wait', async () => {
+    const app = new FakeDesktop(undefined);
+    app.windowTitle = 'Same title';
+    const result = await jumpToSession(makeSession(), [makeSession()], app);
+
+    expect(result.outcome).toBe('arrived');
+    expect(app.titleClicks).toBe(0);
+    expect(app.clock).toBeLessThan(400);
+  });
+
+  it('accepts a title that several sessions share only when the link brought it up', async () => {
+    const moved = new FakeDesktop('local_33333333-3333-4333-8333-333333333333');
+    moved.windowTitle = 'Something else';
+    moved.linkFocusesTitle = 'Same title';
+    expect((await jumpToSession(makeSession(), [makeSession(), TWIN], moved)).outcome).toBe('arrived');
+
+    const unmoved = new FakeDesktop('local_33333333-3333-4333-8333-333333333333');
+    unmoved.windowTitle = 'Same title';
+    expect((await jumpToSession(makeSession(), [makeSession(), TWIN], unmoved)).outcome).toBe('missed');
   });
 
   it('stops as soon as the user jumps somewhere else', async () => {

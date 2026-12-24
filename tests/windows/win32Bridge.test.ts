@@ -348,6 +348,16 @@ describe('Win32Bridge PowerShell C# user32 P/Invoke worker', () => {
       expect(await lookup('antigravity', 'http://127.0.0.1:7843/c/aaa-1%2Bbbb-2?project=p')).toBe('');
       expect(await lookup('antigravity', 'https://example.com/c/aaa-1')).toBe('');
 
+      // The window title names the session that has the focus, with or without the app name behind it
+      const shows = async (windowTitle: string, title: string) =>
+        (await bridge.selfTestConversationLookup({ windowTitle, title })).titleShown;
+      expect(await shows('Fix the build — Claude', 'Fix the build')).toBe(true);
+      expect(await shows('Fix the build', 'Fix the build')).toBe(true);
+      expect(await shows('Fix - the build — Claude', 'Fix - the build')).toBe(true);
+      expect(await shows('Fix - the build — Claude', 'Fix')).toBe(false);
+      expect(await shows('Fix the build again — Claude', 'Fix the build')).toBe(false);
+      expect(await shows('Claude', '')).toBe(false);
+
       // A sidebar row usually exposes a list item and the button inside it: that is one row, not two
       const row = (top: number, height: number) => ({ top, height });
       const one = await bridge.selfTestConversationLookup({ rows: [row(100, 60), row(104, 52)] });
