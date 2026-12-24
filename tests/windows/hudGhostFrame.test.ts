@@ -83,8 +83,8 @@ vi.mock('electron', () => {
       getAppPath: () => path.resolve(__dirname, '../..'),
     },
     screen: {
-      getPrimaryDisplay: () => ({ workArea: { ...mockWorkArea } }),
-      getDisplayNearestPoint: () => ({ workArea: { ...mockWorkArea } }),
+      getPrimaryDisplay: () => ({ bounds: { ...mockWorkArea }, workArea: { ...mockWorkArea } }),
+      getDisplayNearestPoint: () => ({ bounds: { ...mockWorkArea }, workArea: { ...mockWorkArea } }),
       on: vi.fn(),
       removeListener: vi.fn(),
     },

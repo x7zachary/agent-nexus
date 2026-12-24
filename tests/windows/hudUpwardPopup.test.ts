@@ -91,8 +91,14 @@ vi.mock('electron', () => {
       getAppPath: () => path.resolve(__dirname, '../..'),
     },
     screen: {
-      getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
-      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
+      getPrimaryDisplay: () => ({
+        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+        workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+      }),
+      getDisplayNearestPoint: () => ({
+        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+        workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+      }),
     },
   };
 });
@@ -220,9 +226,9 @@ describe('HUD floating island upward popup expansion', () => {
     });
     expect(currentBounds).toEqual({ x: 1400, y: 20, width: 356, height: 54 });
 
-    // Expanding to 180 near y=20 clamps to workArea.y + 4 = 4 instead of going off-screen (-106)
+    // Expanding to 180 near y=20 clamps to the top of the screen instead of going off-screen (-106)
     topWm.setHudHeight(180);
-    expect(currentBounds).toEqual({ x: 1400, y: 4, width: 356, height: 180 });
+    expect(currentBounds).toEqual({ x: 1400, y: 0, width: 356, height: 180 });
 
     // Collapsing restores original capsule y = 20
     topWm.setHudHeight(54);

@@ -15,11 +15,26 @@ export const HUD_COLLAPSED_HEIGHT = 54;
 export const HUD_MINI_WIDTH = 54;
 export const HUD_MINI_HEIGHT = 44;
 export const HUD_MAX_HEIGHT = 424;
-export const HUD_IDLE_OPACITY = 0.78;
-export const HUD_HOVER_OPACITY = 0.98;
-const SNAP_THRESHOLD_PX = 26;
+export const HUD_IDLE_OPACITY = 1;
+/** See-through enough to show what is underneath, solid enough to still read a command by. */
+export const HUD_HOVER_OPACITY = 0.7;
 const EDGE_MARGIN_PX = 16;
 const HOVER_POLL_INTERVAL_MS = 160;
+
+/**
+ * Where something of another size goes to sit at the same relative place along one screen axis.
+ * Every place on screen has exactly one counterpart, so the way back leads to where it started.
+ */
+function keepRelativePlace(
+  pos: number,
+  areaStart: number,
+  areaSize: number,
+  fromSize: number,
+  toSize: number,
+): number {
+  const share = Math.max(0, Math.min(1, (pos - areaStart) / Math.max(1, areaSize - fromSize)));
+  return Math.round(areaStart + share * Math.max(0, areaSize - toSize));
+}
 
 export type HudAutoExpandEvent = 'alert' | 'sync' | 'user_minimize' | 'user_expand';
 
@@ -84,6 +99,8 @@ export class WindowManager {
   private hudAnchorBottomY: number | null = null;
   private lastExpandedHeight = HUD_COLLAPSED_HEIGHT;
   private programmaticHudPos: { x: number; y: number } | null = null;
+  /** From the first movement of a drag by the title area until the dropped window is settled. */
+  private hudBeingDragged = false;
   private dragOriginBounds: { x: number; y: number; width: number; height: number } | null = null;
   private lastHudSnapshotSig: string | null = null;
   private lastDeckSnapshotSig: string | null = null;
@@ -138,12 +155,30 @@ export class WindowManager {
         this.stopHudHoverWatch();
         return;
       }
+      this.keepHudAboveTaskbar(this.hudWindow);
       const inside = this.isCursorInsideHud();
       if (inside !== null) {
         this.applyHudOpacity(this.hudWindow, inside ? HUD_HOVER_OPACITY : HUD_IDLE_OPACITY);
       }
     }, HOVER_POLL_INTERVAL_MS);
     (this.hoverPollTimer as { unref?: () => void }).unref?.();
+  }
+
+  /** The taskbar is always-on-top as well, so any click on it would bury a HUD placed there. */
+  private keepHudAboveTaskbar(win: BrowserWindow): void {
+    const b = win.getBounds();
+    const free = screen.getDisplayNearestPoint({
+      x: b.x + Math.round(b.width / 2),
+      y: b.y + Math.round(b.height / 2),
+    }).workArea;
+    const isOnTaskbar =
+      b.x < free.x ||
+      b.y < free.y ||
+      b.x + b.width > free.x + free.width ||
+      b.y + b.height > free.y + free.height;
+    if (isOnTaskbar) {
+      win.moveTop();
+    }
   }
 
   private stopHudHoverWatch(): void {
@@ -287,16 +322,17 @@ export class WindowManager {
       };
     }
 
-    const display = screen.getDisplayNearestPoint(saved).workArea;
-    const clampedX = Math.max(
-      display.x + 4,
-      Math.min(saved.x, display.x + display.width - HUD_WIDTH - 4),
-    );
-    const clampedY = Math.max(
-      display.y + 4,
-      Math.min(saved.y, display.y + display.height - HUD_COLLAPSED_HEIGHT - 4),
-    );
-    return { x: clampedX, y: clampedY };
+    const display = screen.getDisplayNearestPoint(saved).bounds;
+    return {
+      x: keepRelativePlace(saved.x, display.x, display.width, HUD_WIDTH, HUD_WIDTH),
+      y: keepRelativePlace(
+        saved.y,
+        display.y,
+        display.height,
+        HUD_COLLAPSED_HEIGHT,
+        HUD_COLLAPSED_HEIGHT,
+      ),
+    };
   }
 
   private computeHudTargetBounds(
@@ -309,48 +345,67 @@ export class WindowManager {
     const area = screen.getDisplayNearestPoint({
       x: fallbackExpandedX,
       y: collapsedTopY,
-    }).workArea;
+    }).bounds;
 
     if (minimized) {
-      const anchorRight = fallbackExpandedX + HUD_WIDTH / 2 >= area.x + area.width / 2;
-      const rawMiniX = anchorRight
-        ? fallbackExpandedX + HUD_WIDTH - HUD_MINI_WIDTH
-        : fallbackExpandedX;
-      const miniX = Math.max(
-        area.x + 4,
-        Math.min(rawMiniX, area.x + area.width - HUD_MINI_WIDTH - 4),
-      );
-      const rawMiniY =
-        collapsedTopY <= area.y + EDGE_MARGIN_PX + 2
-          ? collapsedTopY
-          : anchorBottomY - HUD_MINI_HEIGHT;
-      const miniY = Math.max(
-        area.y + 4,
-        Math.min(rawMiniY, area.y + area.height - HUD_MINI_HEIGHT - 4),
-      );
       return {
-        x: miniX,
-        y: miniY,
+        x: keepRelativePlace(fallbackExpandedX, area.x, area.width, HUD_WIDTH, HUD_MINI_WIDTH),
+        y: keepRelativePlace(
+          collapsedTopY,
+          area.y,
+          area.height,
+          HUD_COLLAPSED_HEIGHT,
+          HUD_MINI_HEIGHT,
+        ),
         width: HUD_MINI_WIDTH,
         height: HUD_MINI_HEIGHT,
       };
     }
 
-    const nextX = Math.max(
-      area.x + 4,
-      Math.min(fallbackExpandedX, area.x + area.width - HUD_WIDTH - 4),
-    );
-    const nextY = Math.max(area.y + 4, anchorBottomY - expandedHeight);
     return {
-      x: nextX,
-      y: nextY,
+      x: keepRelativePlace(fallbackExpandedX, area.x, area.width, HUD_WIDTH, HUD_WIDTH),
+      y: Math.max(area.y, anchorBottomY - expandedHeight),
       width: HUD_WIDTH,
       height: expandedHeight,
     };
   }
 
+  /** Takes the place the user dragged the window to, brought back inside the screen if needed. */
+  private settleDroppedHud(dropped: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }): void {
+    const area = screen.getDisplayNearestPoint({
+      x: dropped.x + Math.round(dropped.width / 2),
+      y: dropped.y + Math.round(dropped.height / 2),
+    }).bounds;
+    // It may have been told to minimize or expand meanwhile, so go by what was dropped
+    const isOrb = dropped.width < HUD_WIDTH / 2;
+    const width = isOrb ? HUD_MINI_WIDTH : HUD_WIDTH;
+    const height = isOrb ? HUD_MINI_HEIGHT : HUD_COLLAPSED_HEIGHT;
+    // Cards grow upwards from the bar, so it is the bar at the bottom that marks the place
+    const barTopY = dropped.y + dropped.height - height;
+    const x = keepRelativePlace(dropped.x, area.x, area.width, width, HUD_WIDTH);
+    const y = keepRelativePlace(barTopY, area.y, area.height, height, HUD_COLLAPSED_HEIGHT);
+    this.hudExpandedX = x;
+    this.hudAnchorBottomY = y + HUD_COLLAPSED_HEIGHT;
+    this.applyHudBounds(
+      this.computeHudTargetBounds(
+        x,
+        this.hudAnchorBottomY,
+        this.hudMinimized,
+        this.lastExpandedHeight,
+      ),
+    );
+    this.onPositionSaved({ x, y });
+  }
+
   private applyHudBounds(next: { x: number; y: number; width: number; height: number }): void {
-    if (!this.hudWindow || this.hudWindow.isDestroyed()) {
+    // Electron repeats a resize made during a drag once the button is released, which would pull
+    // the window back; settleDroppedHud applies whatever changed meanwhile
+    if (!this.hudWindow || this.hudWindow.isDestroyed() || this.hudBeingDragged) {
       return;
     }
     const bounds = this.hudWindow.getBounds();
@@ -399,6 +454,7 @@ export class WindowManager {
     this.hudMinimized = Boolean(settings.hudMinimized);
     this.hudOpacity = null;
     this.programmaticHudPos = null;
+    this.hudBeingDragged = false;
     this.dragOriginBounds = null;
 
     const initialBounds = this.computeHudTargetBounds(
@@ -454,7 +510,9 @@ export class WindowManager {
     });
 
     win.on('blur', () => {
-      this.applyHudOpacity(win, HUD_IDLE_OPACITY);
+      if (this.isCursorInsideHud() !== true) {
+        this.applyHudOpacity(win, HUD_IDLE_OPACITY);
+      }
       void this.applyFramelessPopup(win);
     });
 
@@ -462,11 +520,20 @@ export class WindowManager {
       void this.applyFramelessPopup(win);
     });
 
+    win.on('will-move', () => {
+      this.hudBeingDragged = true;
+      if (this.moveDebounceTimer) {
+        clearTimeout(this.moveDebounceTimer);
+        this.moveDebounceTimer = null;
+      }
+    });
+
     win.on('moved', () => {
       if (!this.hudWindow || this.hudWindow.isDestroyed()) return;
       if (this.dragOriginBounds) return;
       const current = this.hudWindow.getBounds();
       if (
+        !this.hudBeingDragged &&
         this.programmaticHudPos &&
         Math.abs(current.x - this.programmaticHudPos.x) <= 1 &&
         Math.abs(current.y - this.programmaticHudPos.y) <= 1
@@ -474,72 +541,15 @@ export class WindowManager {
         return;
       }
       this.programmaticHudPos = null;
+      this.hudBeingDragged = true;
 
       if (this.moveDebounceTimer) {
         clearTimeout(this.moveDebounceTimer);
       }
       this.moveDebounceTimer = setTimeout(() => {
+        this.hudBeingDragged = false;
         if (!this.hudWindow || this.hudWindow.isDestroyed() || this.dragOriginBounds) return;
-        const bounds = this.hudWindow.getBounds();
-        const area = screen.getDisplayNearestPoint({
-          x: bounds.x + Math.round(bounds.width / 2),
-          y: bounds.y + Math.round(bounds.height / 2),
-        }).workArea;
-        let nextX = bounds.x;
-        let nextY = bounds.y;
-
-        if (Math.abs(bounds.x - area.x) <= SNAP_THRESHOLD_PX) {
-          nextX = area.x + EDGE_MARGIN_PX;
-        } else if (
-          Math.abs(bounds.x + bounds.width - (area.x + area.width)) <= SNAP_THRESHOLD_PX
-        ) {
-          nextX = area.x + area.width - bounds.width - EDGE_MARGIN_PX;
-        }
-
-        if (Math.abs(bounds.y - area.y) <= SNAP_THRESHOLD_PX) {
-          nextY = area.y + EDGE_MARGIN_PX;
-        } else if (
-          Math.abs(bounds.y + bounds.height - (area.y + area.height)) <= SNAP_THRESHOLD_PX
-        ) {
-          nextY = area.y + area.height - bounds.height - EDGE_MARGIN_PX;
-        }
-
-        if (nextX !== bounds.x || nextY !== bounds.y) {
-          this.programmaticHudPos = { x: nextX, y: nextY };
-          this.hudWindow.setPosition(nextX, nextY, true);
-        }
-
-        if (this.hudMinimized) {
-          const anchorRight = nextX + bounds.width / 2 >= area.x + area.width / 2;
-          const rawExpandedX = anchorRight ? nextX + bounds.width - HUD_WIDTH : nextX;
-          const clampedExpandedX = Math.max(
-            area.x + 4,
-            Math.min(rawExpandedX, area.x + area.width - HUD_WIDTH - 4),
-          );
-          const rawExpandedY =
-            nextY <= area.y + EDGE_MARGIN_PX + 2
-              ? nextY
-              : nextY + bounds.height - HUD_COLLAPSED_HEIGHT;
-          const clampedExpandedY = Math.max(
-            area.y + 4,
-            Math.min(rawExpandedY, area.y + area.height - HUD_COLLAPSED_HEIGHT - 4),
-          );
-          this.hudExpandedX = clampedExpandedX;
-          this.hudAnchorBottomY = clampedExpandedY + HUD_COLLAPSED_HEIGHT;
-          this.onPositionSaved({
-            x: clampedExpandedX,
-            y: clampedExpandedY,
-          });
-          return;
-        }
-
-        const anchorBottomY = nextY + bounds.height;
-        this.hudExpandedX = nextX;
-        this.hudAnchorBottomY = anchorBottomY;
-        this.onPositionSaved({
-          x: nextX,
-          y: anchorBottomY - HUD_COLLAPSED_HEIGHT,
-        });
+        this.settleDroppedHud(this.hudWindow.getBounds());
       }, 220);
     });
 
@@ -595,6 +605,7 @@ export class WindowManager {
     if (this.moveDebounceTimer) {
       clearTimeout(this.moveDebounceTimer);
       this.moveDebounceTimer = null;
+      this.hudBeingDragged = false;
     }
 
     if (phase === 'start') {
@@ -607,8 +618,8 @@ export class WindowManager {
       this.dragOriginBounds = origin;
     }
 
-    let nextX = Math.round(origin.x + offsetX);
-    let nextY = Math.round(origin.y + offsetY);
+    const nextX = Math.round(origin.x + offsetX);
+    const nextY = Math.round(origin.y + offsetY);
 
     if (phase === 'move') {
       this.programmaticHudPos = { x: nextX, y: nextY };
@@ -616,53 +627,8 @@ export class WindowManager {
       return;
     }
 
-    // phase === 'end': snap to display edges, clamp inside workArea, update expanded anchor & persist
-    const area = screen.getDisplayNearestPoint({ x: nextX, y: nextY }).workArea;
-    if (Math.abs(nextX - area.x) <= SNAP_THRESHOLD_PX) {
-      nextX = area.x + EDGE_MARGIN_PX;
-    } else if (Math.abs(nextX + origin.width - (area.x + area.width)) <= SNAP_THRESHOLD_PX) {
-      nextX = area.x + area.width - origin.width - EDGE_MARGIN_PX;
-    } else {
-      nextX = Math.max(area.x + 4, Math.min(nextX, area.x + area.width - origin.width - 4));
-    }
-
-    if (Math.abs(nextY - area.y) <= SNAP_THRESHOLD_PX) {
-      nextY = area.y + EDGE_MARGIN_PX;
-    } else if (Math.abs(nextY + origin.height - (area.y + area.height)) <= SNAP_THRESHOLD_PX) {
-      nextY = area.y + area.height - origin.height - EDGE_MARGIN_PX;
-    } else {
-      nextY = Math.max(area.y + 4, Math.min(nextY, area.y + area.height - origin.height - 4));
-    }
-
     this.dragOriginBounds = null;
-    this.programmaticHudPos = { x: nextX, y: nextY };
-    this.hudWindow.setPosition(nextX, nextY, true);
-
-    const anchorRight = nextX + origin.width / 2 >= area.x + area.width / 2;
-    const rawExpandedX = this.hudMinimized
-      ? anchorRight
-        ? nextX + origin.width - HUD_WIDTH
-        : nextX
-      : nextX;
-    const clampedExpandedX = Math.max(
-      area.x + 4,
-      Math.min(rawExpandedX, area.x + area.width - HUD_WIDTH - 4),
-    );
-    const rawExpandedY =
-      nextY <= area.y + EDGE_MARGIN_PX + 2
-        ? nextY
-        : nextY + origin.height - HUD_COLLAPSED_HEIGHT;
-    const clampedExpandedY = Math.max(
-      area.y + 4,
-      Math.min(rawExpandedY, area.y + area.height - HUD_COLLAPSED_HEIGHT - 4),
-    );
-
-    this.hudExpandedX = clampedExpandedX;
-    this.hudAnchorBottomY = clampedExpandedY + HUD_COLLAPSED_HEIGHT;
-    this.onPositionSaved({
-      x: clampedExpandedX,
-      y: clampedExpandedY,
-    });
+    this.settleDroppedHud({ ...origin, x: nextX, y: nextY });
   }
 
   public setHudVisible(visible: boolean, settings: NexusSettings): void {

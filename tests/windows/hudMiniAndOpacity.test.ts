@@ -12,6 +12,7 @@ interface MockWinRecord {
   handlers: Map<string, Array<(...args: unknown[]) => void>>;
   setOpacitySpy: ReturnType<typeof vi.fn>;
   setResizableSpy: ReturnType<typeof vi.fn>;
+  moveTopSpy: ReturnType<typeof vi.fn>;
   showSpy: ReturnType<typeof vi.fn>;
   hideSpy: ReturnType<typeof vi.fn>;
   restoreSpy: ReturnType<typeof vi.fn>;
@@ -21,6 +22,7 @@ interface MockWinRecord {
 const createdWindows: MockWinRecord[] = [];
 let mockCursorPoint: { x: number; y: number } | null = null;
 const primaryWorkArea = { x: 0, y: 0, width: 1920, height: 1040 };
+const primaryBounds = { x: 0, y: 0, width: 1920, height: 1080 };
 const upperWorkArea = { x: 0, y: -1080, width: 1920, height: 1080 };
 
 vi.mock('electron', () => {
@@ -46,6 +48,7 @@ vi.mock('electron', () => {
           rec.opacity = val;
         }),
         setResizableSpy: vi.fn(),
+        moveTopSpy: vi.fn(),
         showSpy: vi.fn(() => {
           rec.visible = true;
           this.emit('show');
@@ -79,6 +82,9 @@ vi.mock('electron', () => {
       return false;
     }
     public setAlwaysOnTop(): void {}
+    public moveTop(): void {
+      this.rec.moveTopSpy();
+    }
     public setVisibleOnAllWorkspaces(): void {}
     public setTitle(): void {}
     public getNativeWindowHandle(): Buffer {
@@ -187,8 +193,9 @@ vi.mock('electron', () => {
       getAppPath: () => path.resolve(__dirname, '../..'),
     },
     screen: {
-      getPrimaryDisplay: () => ({ workArea: primaryWorkArea }),
+      getPrimaryDisplay: () => ({ bounds: primaryBounds, workArea: primaryWorkArea }),
       getDisplayNearestPoint: (pt: { x: number; y: number }) => ({
+        bounds: pt.y < 0 ? upperWorkArea : primaryBounds,
         workArea: pt.y < 0 ? upperWorkArea : primaryWorkArea,
       }),
       getCursorScreenPoint: () => mockCursorPoint ?? { x: -9999, y: -9999 },
@@ -203,30 +210,30 @@ describe('WindowManager HUD opacity, corner-anchored mini-orb & bidirectional De
     vi.useRealTimers();
   });
 
-  it('applies 0.78 resting opacity, 0.98 hover opacity, and resets to 0.78 on leave or blur while keeping transparent:false', async () => {
+  it('is solid at rest and see-through only under the mouse, while keeping transparent:false', async () => {
     const { WindowManager } = await import('../../src/main/windows/windowManager');
     const wm = new WindowManager(() => {});
     wm.ensureHudWindow(DEFAULT_NEXUS_SETTINGS);
 
     const hud = createdWindows[0];
     expect(hud.opts.transparent).toBe(false);
-    expect(hud.opacity).toBe(0.78);
+    expect(hud.opacity).toBe(1);
 
     wm.setHudHover(true);
-    expect(hud.opacity).toBe(0.98);
+    expect(hud.opacity).toBe(0.7);
 
     wm.setHudHover(false);
-    expect(hud.opacity).toBe(0.78);
+    expect(hud.opacity).toBe(1);
 
     wm.setHudHover(true);
-    expect(hud.opacity).toBe(0.98);
+    expect(hud.opacity).toBe(0.7);
     for (const cb of hud.handlers.get('blur') ?? []) {
       cb();
     }
-    expect(hud.opacity).toBe(0.78);
+    expect(hud.opacity).toBe(1);
   });
 
-  it('shrinks and restores HUD anchored to outer corner (right or left half) without overwriting saved position or auto-popping on setHudHeight', async () => {
+  it('shrinks and restores HUD in place without overwriting saved position or auto-popping on setHudHeight', async () => {
     vi.useFakeTimers();
     const { WindowManager } = await import('../../src/main/windows/windowManager');
     const onSaved = vi.fn();
@@ -238,8 +245,8 @@ describe('WindowManager HUD opacity, corner-anchored mini-orb & bidirectional De
     expect(hud.bounds).toEqual({ x: 1548, y: 970, width: 356, height: 54 });
 
     wm.setHudMinimized(true);
-    // Right edge 1548 + 356 = 1904 -> mini x = 1904 - 54 = 1850; bottom 970 + 54 = 1024 -> mini y = 1024 - 44 = 980
-    expect(hud.bounds).toEqual({ x: 1850, y: 980, width: 54, height: 44 });
+    // 1548 of the 1564px the bar can travel -> the same share of the orb's 1866px; likewise 970/1026 of 1036
+    expect(hud.bounds).toEqual({ x: 1847, y: 979, width: 54, height: 44 });
     expect(hud.setResizableSpy).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(300);
@@ -247,13 +254,13 @@ describe('WindowManager HUD opacity, corner-anchored mini-orb & bidirectional De
 
     // Urgent drawer height request while minimized must NOT pop mini-orb wide, but caches height for next expand
     wm.setHudHeight(180);
-    expect(hud.bounds).toEqual({ x: 1850, y: 980, width: 54, height: 44 });
+    expect(hud.bounds).toEqual({ x: 1847, y: 979, width: 54, height: 44 });
 
     wm.setHudMinimized(false);
     expect(hud.bounds).toEqual({ x: 1548, y: 844, width: 356, height: 180 });
     expect(onSaved).not.toHaveBeenCalled();
 
-    // Left-half HUD anchors left edge x = 16
+    // On the left the orb stays at the left end of the bar
     const leftWm = new WindowManager(() => {});
     leftWm.ensureHudWindow({
       ...DEFAULT_NEXUS_SETTINGS,
@@ -261,10 +268,10 @@ describe('WindowManager HUD opacity, corner-anchored mini-orb & bidirectional De
     });
     const leftHud = createdWindows[1];
     leftWm.setHudMinimized(true);
-    expect(leftHud.bounds).toEqual({ x: 16, y: 980, width: 54, height: 44 });
+    expect(leftHud.bounds).toEqual({ x: 19, y: 979, width: 54, height: 44 });
   });
 
-  it('drags mini-orb smoothly via dragHud without mid-drag auto-snap, then snaps to edge and updates anchor on drag end', async () => {
+  it('drags mini-orb smoothly via dragHud, leaves it where it was dropped, and saves only on drag end', async () => {
     vi.useFakeTimers();
     const { WindowManager } = await import('../../src/main/windows/windowManager');
     const onSaved = vi.fn();
@@ -275,24 +282,137 @@ describe('WindowManager HUD opacity, corner-anchored mini-orb & bidirectional De
       hudMinimized: true,
     });
     const hud = createdWindows[0];
-    expect(hud.bounds).toEqual({ x: 1850, y: 980, width: 54, height: 44 });
+    expect(hud.bounds).toEqual({ x: 1847, y: 979, width: 54, height: 44 });
 
     wm.dragHud('start', 0, 0);
-    wm.dragHud('move', -1842, -972);
+    wm.dragHud('move', -1839, -971);
     expect(hud.bounds).toEqual({ x: 8, y: 8, width: 54, height: 44 });
 
-    // Mid-drag debounce must NOT snap or save yet
+    // Mid-drag debounce must NOT save yet
     vi.advanceTimersByTime(300);
     expect(hud.bounds).toEqual({ x: 8, y: 8, width: 54, height: 44 });
     expect(onSaved).not.toHaveBeenCalled();
 
-    wm.dragHud('end', -1842, -972);
-    // Snaps within 26px of top-left (0,0) to EDGE_MARGIN_PX = (16, 16)
-    expect(hud.bounds).toEqual({ x: 16, y: 16, width: 54, height: 44 });
-    expect(onSaved).toHaveBeenCalledWith({ x: 16, y: 16 });
+    wm.dragHud('end', -1839, -971);
+    expect(hud.bounds).toEqual({ x: 8, y: 8, width: 54, height: 44 });
+    expect(onSaved).toHaveBeenCalledWith({ x: 7, y: 8 });
 
     wm.setHudMinimized(false);
-    expect(hud.bounds).toEqual({ x: 16, y: 16, width: 356, height: 54 });
+    expect(hud.bounds).toEqual({ x: 7, y: 8, width: 356, height: 54 });
+  });
+
+  it('keeps the orb where it was dropped anywhere on the screen, through expanding, minimizing and a restart', async () => {
+    vi.useFakeTimers();
+    const { WindowManager } = await import('../../src/main/windows/windowManager');
+    for (const x of [0, 300, 700, 940, 1000, 1100, 1500, 1866]) {
+      for (const y of [0, 12, 25, 500, 1036]) {
+        createdWindows.length = 0;
+        const onSaved = vi.fn();
+        const wm = new WindowManager(onSaved);
+        wm.ensureHudWindow({ ...DEFAULT_NEXUS_SETTINGS, hudMinimized: true });
+        const hud = createdWindows[0];
+        const start = { ...hud.bounds };
+        wm.dragHud('start');
+        wm.dragHud('end', x - start.x, y - start.y);
+        const dropped = { ...hud.bounds };
+        expect(Math.abs(dropped.x - x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(dropped.y - y)).toBeLessThanOrEqual(1);
+
+        wm.setHudMinimized(false);
+        expect(hud.bounds.x).toBeGreaterThanOrEqual(0);
+        expect(hud.bounds.x + hud.bounds.width).toBeLessThanOrEqual(1920);
+        wm.setHudMinimized(true);
+        expect(hud.bounds).toEqual(dropped);
+
+        const restarted = new WindowManager(() => {});
+        restarted.ensureHudWindow({
+          ...DEFAULT_NEXUS_SETTINGS,
+          hudMinimized: true,
+          hudPosition: onSaved.mock.lastCall![0],
+        });
+        expect(createdWindows[1].bounds).toEqual(dropped);
+      }
+    }
+  });
+
+  it('leaves the bar flush against any edge, and brings it back only when it was dropped partly off screen', async () => {
+    vi.useFakeTimers();
+    const { WindowManager } = await import('../../src/main/windows/windowManager');
+    const wm = new WindowManager(() => {});
+    wm.ensureHudWindow(DEFAULT_NEXUS_SETTINGS);
+    const hud = createdWindows[0];
+    const dropAt = (x: number, y: number) => {
+      hud.bounds = { ...hud.bounds, x, y };
+      for (const cb of hud.handlers.get('moved') ?? []) {
+        cb();
+      }
+      vi.advanceTimersByTime(250);
+      return [hud.bounds.x, hud.bounds.y];
+    };
+    expect(dropAt(0, 0)).toEqual([0, 0]);
+    expect(dropAt(1564, 0)).toEqual([1564, 0]);
+    expect(dropAt(1564, 986)).toEqual([1564, 986]);
+    expect(dropAt(10, 980)).toEqual([10, 980]);
+    // The taskbar is part of the screen too
+    expect(dropAt(16, 1026)).toEqual([16, 1026]);
+    expect(dropAt(1800, 1060)).toEqual([1564, 1026]);
+  });
+
+  it('stays above the taskbar while it sits on it, and leaves the window order alone elsewhere', async () => {
+    vi.useFakeTimers();
+    const { WindowManager } = await import('../../src/main/windows/windowManager');
+    const wm = new WindowManager(() => {});
+    // 1010 + 54 reaches past the work area's bottom at 1040
+    wm.ensureHudWindow({ ...DEFAULT_NEXUS_SETTINGS, hudPosition: { x: 16, y: 1010 } });
+    const hud = createdWindows[0];
+    expect(hud.bounds.y).toBe(1010);
+    for (const cb of hud.handlers.get('ready-to-show') ?? []) {
+      await cb();
+    }
+    vi.advanceTimersByTime(200);
+    expect(hud.moveTopSpy).toHaveBeenCalled();
+
+    hud.bounds = { ...hud.bounds, y: 900 };
+    hud.moveTopSpy.mockClear();
+    vi.advanceTimersByTime(1000);
+    expect(hud.moveTopSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not pull the bar back to its old place when its height changes during a drag', async () => {
+    vi.useFakeTimers();
+    const { WindowManager } = await import('../../src/main/windows/windowManager');
+    const onSaved = vi.fn();
+    const wm = new WindowManager(onSaved);
+    wm.ensureHudWindow(DEFAULT_NEXUS_SETTINGS);
+    const hud = createdWindows[0];
+    const emit = (event: string) => {
+      for (const cb of hud.handlers.get(event) ?? []) {
+        cb();
+      }
+    };
+    emit('will-move');
+    hud.bounds = { x: 600, y: 400, width: 356, height: 54 };
+    // Electron repeats any resize made during a drag once the button is released, which would
+    // put the bar back where it was at that moment, so the window must be left alone until then
+    wm.setHudHeight(180);
+    expect(hud.bounds).toEqual({ x: 600, y: 400, width: 356, height: 54 });
+    hud.bounds = { x: 620, y: 420, width: 356, height: 54 };
+    emit('moved');
+    wm.setHudHeight(200);
+    expect(hud.bounds).toEqual({ x: 620, y: 420, width: 356, height: 54 });
+
+    vi.advanceTimersByTime(250);
+    expect(hud.bounds).toEqual({ x: 620, y: 274, width: 356, height: 200 });
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved).toHaveBeenCalledWith({ x: 620, y: 420 });
+
+    // Minimizing itself mid-drag must land the orb where the bar was let go
+    emit('will-move');
+    wm.setHudMinimized(true);
+    hud.bounds = { ...hud.bounds, x: 0, y: 840 };
+    emit('moved');
+    vi.advanceTimersByTime(250);
+    expect(hud.bounds).toEqual({ x: 0, y: 996, width: 54, height: 44 });
   });
 
   it('toggles Command Deck open and hidden from HUD even after Deck loses focus to HUD click, and notifies visibility changes', async () => {
@@ -333,7 +453,7 @@ describe('WindowManager HUD opacity, corner-anchored mini-orb & bidirectional De
     expect(wm.isDeckExpanded()).toBe(true);
   });
 
-  it('tracks cursor over HTCAPTION drag region and unfocused fast mouse exit via getCursorScreenPoint, and resets opacity on setHudVisible(false)', async () => {
+  it('tracks cursor over HTCAPTION drag region and unfocused fast mouse exit via getCursorScreenPoint, and turns solid again on setHudVisible(false)', async () => {
     vi.useFakeTimers();
     const { WindowManager } = await import('../../src/main/windows/windowManager');
     const wm = new WindowManager(() => {});
@@ -343,28 +463,36 @@ describe('WindowManager HUD opacity, corner-anchored mini-orb & bidirectional De
       await cb();
     }
 
-    expect(hud.opacity).toBe(0.78);
+    expect(hud.opacity).toBe(1);
 
     // Cursor enters HTCAPTION drag region (1600, 990 inside 1548..1904, 970..1024) without DOM mouseenter
     mockCursorPoint = { x: 1600, y: 990 };
     vi.advanceTimersByTime(200);
-    expect(hud.opacity).toBe(0.98);
+    expect(hud.opacity).toBe(0.7);
 
-    // Spurious DOM mouseleave when moving from button onto .app-drag must NOT flicker to 0.78 while cursor is inside bounds
+    // Spurious DOM mouseleave when moving from button onto .app-drag must NOT flicker to solid while cursor is inside bounds
     wm.setHudHover(false);
-    expect(hud.opacity).toBe(0.98);
+    expect(hud.opacity).toBe(0.7);
 
-    // Unfocused fast cursor exit without blur or DOM mouseleave resets back to 0.78 on poll tick
+    // Unfocused fast cursor exit without blur or DOM mouseleave turns solid on poll tick
     mockCursorPoint = { x: 800, y: 500 };
     vi.advanceTimersByTime(200);
-    expect(hud.opacity).toBe(0.78);
+    expect(hud.opacity).toBe(1);
 
-    // Hiding HUD via tray resets opacity immediately even if hovered
+    // Losing focus with the cursor still inside must not flash it solid
+    mockCursorPoint = { x: 1600, y: 990 };
+    vi.advanceTimersByTime(200);
+    for (const cb of hud.handlers.get('blur') ?? []) {
+      cb();
+    }
+    expect(hud.opacity).toBe(0.7);
+
+    // Hiding HUD via tray makes it solid immediately even if hovered
     mockCursorPoint = { x: 1600, y: 990 };
     wm.setHudHover(true);
-    expect(hud.opacity).toBe(0.98);
+    expect(hud.opacity).toBe(0.7);
     wm.setHudVisible(false, { ...DEFAULT_NEXUS_SETTINGS, hudVisible: false });
-    expect(hud.opacity).toBe(0.78);
+    expect(hud.opacity).toBe(1);
   });
 
   it('preserves negative-Y upper-monitor coordinates and right-edge expanded anchor when moved fires on upper monitor or in mini mode', async () => {
@@ -382,11 +510,11 @@ describe('WindowManager HUD opacity, corner-anchored mini-orb & bidirectional De
     }
     vi.advanceTimersByTime(250);
 
-    // Must snap to upper monitor top margin (-1080 + 16 = -1064), NOT clamp y to 0 on primary display!
-    expect(hud.bounds.y).toBe(-1064);
-    expect(onSaved).toHaveBeenLastCalledWith({ x: 1548, y: -1064 });
+    // Must stay on the upper monitor, NOT clamp y to 0 on primary display!
+    expect(hud.bounds.y).toBe(-1070);
+    expect(onSaved).toHaveBeenLastCalledWith({ x: 1548, y: -1070 });
 
-    // External OS move while in mini mode on right half (outside 26px snap zone) must convert miniX back to expandedX (1800 + 54 - 356 = 1498)
+    // External OS move while in mini mode must convert the orb's place back to the bar's (1800 / 1866 of 1564)
     onSaved.mockClear();
     wm.setHudMinimized(true);
     hud.bounds = { x: 1800, y: 900, width: 54, height: 44 };
@@ -395,7 +523,7 @@ describe('WindowManager HUD opacity, corner-anchored mini-orb & bidirectional De
     }
     vi.advanceTimersByTime(250);
 
-    expect(onSaved).toHaveBeenLastCalledWith({ x: 1498, y: 890 });
+    expect(onSaved).toHaveBeenLastCalledWith({ x: 1509, y: 891 });
   });
 
   it('auto-expands minimized mini-orb on new alert, holds while urgent > 0, auto-re-minimizes when cleared, and respects manual minimize & DND', async () => {
