@@ -214,6 +214,8 @@ describe('QuotaStrip, CommandDeckView, HudPillView, and SessionCard context load
     );
     expect(alertHud).toContain(`aria-label="${label}"`);
     expect(alertHud).toContain('whitespace-nowrap');
+    // The reset is marked by a symbol, which leaves room for two tools on one line
+    expect(alertHud.replace(/<[^>]*>/g, '')).not.toContain('重置');
     expect(alertHud).toContain('>Nexus<');
 
     // PAYG / Team Antigravity quota displays summaryLabel instead of unavailable hint

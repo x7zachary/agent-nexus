@@ -8,6 +8,7 @@ import {
   Headphones,
   LayoutGrid,
   Minus,
+  RotateCw,
   Volume2,
   X,
 } from 'lucide-react';
@@ -425,22 +426,30 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
           </div>
         )}
 
-        {/* What each tool has left, on its own line because the capsule has no room for it */}
+        {/* What each tool has left, on its own line because the capsule has no room for it. Always a
+            single line: parts that do not fit wrap out of sight, the age first and then the reset. */}
         {quotaReadings.length > 0 && (
-          <div className="app-drag flex flex-wrap items-center justify-between gap-x-3 px-3 py-1 border-b border-white/[0.06] text-[0.75rem] tabular-nums whitespace-nowrap">
+          <div className="app-drag flex items-center justify-between gap-x-3 px-3 py-1 border-b border-white/[0.06] text-[0.75rem] tabular-nums whitespace-nowrap">
             {quotaReadings.map(({ provider, label, remainingPct, resetText, ageText }) => (
               <span
                 key={provider}
                 role="img"
                 aria-label={`${SHORT_PROVIDER_LABELS[provider]} ${label} 额度剩余 ${remainingPct}%${resetText ? `，${resetText} 重置` : ''}${ageText ? `（${ageText}）` : ''}`}
-                className="text-[#98a6ba]"
+                className={`flex flex-wrap gap-x-1 h-4 leading-4 min-w-min overflow-hidden text-[#98a6ba] ${ageText ? 'shrink-[9999]' : ''}`}
               >
-                {SHORT_PROVIDER_LABELS[provider]}{' '}
-                <span className={quotaToneClass(remainingPct, Boolean(ageText))}>
-                  {label} {remainingPct}%
+                <span>
+                  {SHORT_PROVIDER_LABELS[provider]}{' '}
+                  <span className={quotaToneClass(remainingPct, Boolean(ageText))}>
+                    {label} {remainingPct}%
+                  </span>
                 </span>
-                {resetText && ` ${resetText} 重置`}
-                {ageText && ` · ${ageText.replace(' ', '')}`}
+                {resetText && (
+                  <span className="inline-flex items-center gap-x-0.5">
+                    <RotateCw size={10} aria-hidden="true" />
+                    {resetText}
+                  </span>
+                )}
+                {ageText && <span>· {ageText.replace(' ', '')}</span>}
               </span>
             ))}
           </div>
