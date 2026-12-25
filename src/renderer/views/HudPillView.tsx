@@ -427,15 +427,16 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
         )}
 
         {/* What each tool has left, on its own line because the capsule has no room for it. Always a
-            single line: parts that do not fit wrap out of sight, the age first and then the reset. */}
+            single line: with two tools there is no room for the age, which the dimmed color still
+            tells, and a reset that does not fit wraps out of sight. */}
         {quotaReadings.length > 0 && (
-          <div className="app-drag flex items-center justify-between gap-x-3 px-3 py-1 border-b border-white/[0.06] text-[0.75rem] tabular-nums whitespace-nowrap">
+          <div className="app-drag flex items-center justify-between gap-x-0.5 px-3 py-1.5 border-b border-white/[0.06] text-[0.8125rem] tabular-nums whitespace-nowrap">
             {quotaReadings.map(({ provider, label, remainingPct, resetText, ageText }) => (
               <span
                 key={provider}
                 role="img"
                 aria-label={`${SHORT_PROVIDER_LABELS[provider]} ${label} 额度剩余 ${remainingPct}%${resetText ? `，${resetText} 重置` : ''}${ageText ? `（${ageText}）` : ''}`}
-                className={`flex flex-wrap gap-x-1 h-4 leading-4 min-w-min overflow-hidden text-[#98a6ba] ${ageText ? 'shrink-[9999]' : ''}`}
+                className="flex flex-wrap gap-x-1.5 h-5 leading-5 min-w-min overflow-hidden text-[#98a6ba]"
               >
                 <span>
                   {SHORT_PROVIDER_LABELS[provider]}{' '}
@@ -445,11 +446,11 @@ export const HudPillView: React.FC<HudPillViewProps> = ({
                 </span>
                 {resetText && (
                   <span className="inline-flex items-center gap-x-0.5">
-                    <RotateCw size={10} aria-hidden="true" />
+                    <RotateCw size={11} aria-hidden="true" />
                     {resetText}
                   </span>
                 )}
-                {ageText && <span>· {ageText.replace(' ', '')}</span>}
+                {ageText && quotaReadings.length === 1 && <span>· {ageText.replace(' ', '')}</span>}
               </span>
             ))}
           </div>
